@@ -169,7 +169,31 @@
     if (S.recovery) { root.append(recoveryView()); return; }
     if (!S.me) { root.append(authView()); return; }
     if (S.me.status !== 'approved') { root.append(gateView()); return; }
+    if (irAInicioPropio()) return;
     root.append(shell());
+  }
+  /* Inicio propio. Es solo presentacion: dice en que pantalla aterriza
+     cada quien, no cambia lo que puede ver ni hacer. Si la preferencia
+     no esta, no pasa nada y entra al portal de siempre.
+
+     perms.inicio = 'obra'   -> obra.html
+     perms.inicio = 'panel'  -> panel.html
+     sin la llave, o 'portal' -> el portal completo, como hoy
+
+     El enlace "portal completo" trae ?completo=1 y desde ahi no se
+     vuelve a desviar en toda la sesion, para que nadie quede rebotando. */
+  let yaDesvio = false, hashUsado = false;
+  function irAInicioPropio() {
+    if (yaDesvio || !API.live) return false;
+    const destino = { obra: 'obra.html', panel: 'panel.html' }[(S.me.perms || {}).inicio];
+    if (!destino) return false;
+    try {
+      if (new URLSearchParams(location.search).has('completo')) { sessionStorage.setItem('ps-completo', '1'); return false; }
+      if (sessionStorage.getItem('ps-completo')) return false;
+    } catch (e) { /* sin sessionStorage, se desvia igual */ }
+    yaDesvio = true;
+    location.replace(destino);
+    return true;
   }
   function demoBar() {
     return h('div', { class: 'demo' }, h('b', null, t('demo_title')), ' ', t('demo_text'),
@@ -279,6 +303,13 @@
   function shell() {
     // Proven GIGs remains dormant until launch; hide its Shifts navigation only.
     const tabs = tabsFor().filter((tab) => tab !== 'shifts');
+    /* Un enlace como ./?completo=1#finance abre directo esa pestana. Se
+       lee una sola vez: despues manda lo que la persona toque. */
+    if (!hashUsado) {
+      hashUsado = true;
+      const pedida = (location.hash || '').replace('#', '');
+      if (pedida && tabs.indexOf(pedida) >= 0) S.tab = pedida;
+    }
     if (!S.tab || tabs.indexOf(S.tab) < 0) S.tab = tabs[0] || null;
     const main = h('main', { id: 'main', tabindex: '-1' });
     const nav = h('nav', { class: 'nav', 'aria-label': 'Main' }, tabs.map((k) => h('button', { type: 'button', 'data-k': k, class: S.tab === k ? 'on' : '', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; S.projectId = null; S.ptab = 'feed'; render(); } }, t('tab_' + k))));
