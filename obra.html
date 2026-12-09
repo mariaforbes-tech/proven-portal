@@ -29,6 +29,12 @@
   .msg{margin:12px 0 0;font-size:15px;font-weight:600;min-height:1.2em}
   .msg.ok{color:var(--ok)} .msg.bad{color:var(--bad)}
   .gate{max-width:560px;margin:0 auto;padding:24px 16px;font-size:17px}
+  .privado{background:#eef3ee;border-left:4px solid var(--ok);border-radius:8px;padding:11px 13px;
+           margin:0 0 14px;font-size:14.5px;color:#1d4530}
+  .rec{width:13px;height:13px;border-radius:50%;background:#c0392b;display:inline-block;
+       animation:late 1.1s ease-in-out infinite}
+  @keyframes late{50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.rec{animation:none}}
   .two{display:flex;gap:10px}.two>*{flex:1;margin-bottom:14px}
 </style></head><body>
 <header><b>PROVEN SOLUTIONS</b><small id="quien">Obra de hoy</small></header>
@@ -73,6 +79,35 @@
     </div>
     <button class="big" id="btn-recibo" type="button">Subir recibo</button>
     <p class="msg" id="m-recibo"></p>
+  </section>
+
+  <!-- Esta tarjeta solo aparece si la migracion de voz ya se aplico.
+       Antes de eso no existe, y no hay forma de grabar ni de enviar. -->
+  <section class="card" id="card-voz" hidden>
+    <h2>Nota de voz</h2>
+    <p class="hint">Si prefieres contarlo hablando en vez de escribirlo. Es opcional.</p>
+    <p class="privado" id="privado"></p>
+    <label for="obra-v">Obra</label>
+    <select id="obra-v"></select>
+
+    <div id="voz-inicio">
+      <button class="big" id="btn-grabar" type="button">Grabar nota</button>
+    </div>
+
+    <div id="voz-grabando" hidden>
+      <div class="now"><span class="rec"></span><b id="reloj-voz">0:00</b><span>grabando…</span></div>
+      <button class="big out" id="btn-parar" type="button">Detener</button>
+    </div>
+
+    <div id="voz-revisar" hidden>
+      <p class="hint">Escúchala antes de enviarla. Todavía no se ha enviado nada.</p>
+      <audio id="oir" controls style="width:100%;margin:0 0 14px"></audio>
+      <label for="voz-nota">Si quieres, escribe de qué se trata</label>
+      <input id="voz-nota" type="text" maxlength="120" placeholder="Opcional">
+      <button class="big" id="btn-enviar-voz" type="button">Enviar nota</button>
+      <button class="big out" id="btn-repetir" type="button" style="margin-top:10px">Borrar y grabar otra</button>
+    </div>
+    <p class="msg" id="m-voz"></p>
   </section>
 
   <!-- El ?completo=1 es lo que deja salir de aqui: sin el, el portal
@@ -241,7 +276,120 @@
     ocupado(b, false, 'Subir recibo');
   });
 
+  /* ---- 4. nota de voz (solo si la migración ya se aplicó) ---- */
+  /* La tarjeta no existe mientras no exista la tabla. Así no hay forma
+     de grabar ni de enviar antes de que la privacidad esté montada. */
+  var sonido = null, grabadora = null, trozos = [], ficha = null, segundos = 0, cron = null, urlOir = null;
+
+  var TIPOS = [['audio/webm;codecs=opus', 'audio/webm', 'webm'], ['audio/webm', 'audio/webm', 'webm'],
+               ['audio/mp4', 'audio/mp4', 'm4a'], ['audio/ogg', 'audio/ogg', 'ogg']];
+  function tipoSoportado() {
+    if (!window.MediaRecorder) return null;
+    for (var i = 0; i < TIPOS.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(TIPOS[i][0])) return TIPOS[i]; } catch (e) { /* sigue */ }
+    }
+    return null;
+  }
+
+  async function prepararVoz() {
+    var hay = await sb.from('voice_notes').select('id').limit(1);
+    if (hay.error) return;                       // sin migración, no hay tarjeta
+    if (!navigator.mediaDevices || !tipoSoportado()) return;  // navegador sin micrófono
+    obras.forEach(function (p) {
+      var o = document.createElement('option'); o.value = p.id; o.textContent = p.name; $('obra-v').appendChild(o);
+    });
+    if (abierta) $('obra-v').value = abierta.project_id;
+    $('privado').textContent = 'Solo la escucha la persona que recibe las notas. ' +
+      'No la oyen tus compañeros de obra, ni el cliente, ni la oficina.';
+    $('card-voz').hidden = false;
+  }
+
+  function pinta(seg) {
+    $('reloj-voz').textContent = Math.floor(seg / 60) + ':' + ('0' + (seg % 60)).slice(-2);
+  }
+  function soltarMicrofono() {
+    if (sonido) { sonido.getTracks().forEach(function (t) { t.stop(); }); sonido = null; }
+    if (cron) { clearInterval(cron); cron = null; }
+  }
+  function volverAlInicio() {
+    if (urlOir) { URL.revokeObjectURL(urlOir); urlOir = null; }
+    trozos = []; ficha = null; segundos = 0;
+    $('voz-inicio').hidden = false; $('voz-grabando').hidden = true; $('voz-revisar').hidden = true;
+    $('voz-nota').value = '';
+  }
+
+  $('btn-grabar').addEventListener('click', async function () {
+    aviso('m-voz', '');
+    var tipo = tipoSoportado();
+    try { sonido = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { aviso('m-voz', 'No se pudo abrir el micrófono. Dale permiso al navegador.', true); return; }
+    trozos = []; segundos = 0; pinta(0);
+    grabadora = new MediaRecorder(sonido, { mimeType: tipo[0] });
+    grabadora.ondataavailable = function (ev) { if (ev.data && ev.data.size) trozos.push(ev.data); };
+    grabadora.onstop = function () {
+      soltarMicrofono();
+      var blob = new Blob(trozos, { type: tipo[1] });
+      /* La ficha se arma UNA vez por grabación. Si hay que reintentar el
+         envío, se manda la misma y la nota no se duplica. */
+      ficha = { blob: blob, ext: tipo[2], tipo: tipo[1], seg: segundos,
+                token: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()) };
+      urlOir = URL.createObjectURL(blob);
+      $('oir').src = urlOir;
+      $('voz-grabando').hidden = true; $('voz-revisar').hidden = false;
+    };
+    grabadora.start();
+    $('voz-inicio').hidden = true; $('voz-grabando').hidden = false;
+    cron = setInterval(function () {
+      segundos++; pinta(segundos);
+      if (segundos >= 180) { $('btn-parar').click(); aviso('m-voz', 'Se detuvo a los 3 minutos.'); }
+    }, 1000);
+  });
+
+  $('btn-parar').addEventListener('click', function () {
+    if (grabadora && grabadora.state !== 'inactive') grabadora.stop();
+    if (cron) { clearInterval(cron); cron = null; }
+  });
+
+  $('btn-repetir').addEventListener('click', function () {
+    volverAlInicio(); aviso('m-voz', 'Borrada. No se envió nada.');
+  });
+
+  $('btn-enviar-voz').addEventListener('click', async function () {
+    if (!ficha) { aviso('m-voz', 'Graba una nota primero.', true); return; }
+    var b = this; ocupado(b, true);
+    var ruta = yo.id + '/' + ficha.token + '.' + ficha.ext;
+    var ultimo = '';
+    for (var intento = 1; intento <= 3; intento++) {
+      try {
+        /* upsert: si el intento anterior alcanzó a subir el archivo,
+           este lo reemplaza en vez de fallar. */
+        var up = await sb.storage.from('voice-notes')
+          .upload(ruta, ficha.blob, { contentType: ficha.tipo, upsert: true });
+        if (up.error) throw up.error;
+        var ins = await sb.from('voice_notes').insert({
+          project_id: $('obra-v').value, author_id: yo.id, file_path: ruta,
+          seconds: ficha.seg, note: $('voz-nota').value.trim(), client_token: ficha.token
+        });
+        /* 23505 = ya existe esa ficha. Quiere decir que el envío anterior
+           sí entró, aunque el celular no alcanzó a ver la respuesta. */
+        if (ins.error && ins.error.code !== '23505') throw ins.error;
+        ocupado(b, false, 'Enviar nota');
+        volverAlInicio();
+        aviso('m-voz', 'Nota enviada. Gracias.');
+        return;
+      } catch (e) {
+        ultimo = e.message || String(e);
+        if (intento < 3) await new Promise(function (r) { setTimeout(r, intento * 1200); });
+      }
+    }
+    ocupado(b, false, 'Enviar nota');
+    aviso('m-voz', 'No se pudo enviar: ' + ultimo + '. La nota sigue aquí, puedes reintentar.', true);
+  });
+
+  window.addEventListener('pagehide', soltarMicrofono);
+
   await verReloj();
+  await prepararVoz();
 }().catch(function (e) {
   document.getElementById('gate').textContent = 'Error: ' + (e.message || e);
 }));
