@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>Obra de hoy · Proven</title>
+<style>
+  /* Pantalla de campo. Un dedo con guante, al sol, con una mano ocupada.
+     Por eso: una columna, botones de 60px y nada que haya que leer dos veces. */
+  :root{--navy:#0d1b3e;--gold:#b18b2f;--ink:#142341;--mut:#5b6470;--line:#ccd2dd;--paper:#f5f6f8;--ok:#1f6b3a;--bad:#9c3628}
+  *{box-sizing:border-box}
+  body{margin:0;font:17px/1.5 system-ui,-apple-system,sans-serif;background:var(--paper);color:var(--ink);
+       padding-bottom:calc(32px + env(safe-area-inset-bottom,0px))}
+  header{background:var(--navy);color:#fff;padding:calc(18px + env(safe-area-inset-top,0px)) 16px 18px}
+  header b{font-size:19px;letter-spacing:.01em}
+  header small{display:block;color:#b9c3dc;margin-top:3px;font-size:14px}
+  main{max-width:560px;margin:0 auto;padding:16px}
+  a{color:var(--gold)}
+  .card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:18px;margin:0 0 16px}
+  h2{font-size:18px;margin:0 0 4px}
+  .hint{color:var(--mut);font-size:15px;margin:0 0 14px}
+  label{display:block;font-weight:600;font-size:15px;margin:0 0 4px}
+  select,textarea,input{width:100%;padding:14px;margin:0 0 14px;border:1px solid #bbc1cc;border-radius:11px;
+                        font:inherit;background:#fff;color:var(--ink)}
+  textarea{min-height:96px;resize:vertical}
+  input[type=file]{padding:11px}
+  .big{width:100%;min-height:60px;background:var(--navy);color:#fff;border:0;border-radius:14px;
+       font:600 18px/1.2 inherit;padding:16px;cursor:pointer}
+  .big:disabled{opacity:.55}
+  .big.out{background:#fff;color:var(--navy);border:2px solid var(--navy)}
+  .now{display:flex;gap:10px;align-items:baseline;background:#eef1f7;border-radius:12px;padding:13px 15px;margin:0 0 14px}
+  .now b{color:var(--navy)}
+  .msg{margin:12px 0 0;font-size:15px;font-weight:600;min-height:1.2em}
+  .msg.ok{color:var(--ok)} .msg.bad{color:var(--bad)}
+  .gate{max-width:560px;margin:0 auto;padding:24px 16px;font-size:17px}
+  .two{display:flex;gap:10px}.two>*{flex:1;margin-bottom:14px}
+</style></head><body>
+<header><b>PROVEN SOLUTIONS</b><small id="quien">Obra de hoy</small></header>
+
+<div class="gate" id="gate">Comprobando sesión…</div>
+
+<main id="app" hidden>
+  <section class="card">
+    <h2>¿En qué obra estás hoy?</h2>
+    <p class="hint">Marca la entrada cuando llegues y la salida cuando te vayas.</p>
+    <div class="now" id="estado"></div>
+    <div id="entrar">
+      <label for="obra">Obra</label>
+      <select id="obra"></select>
+      <button class="big" id="btn-entrar" type="button">Marcar entrada</button>
+    </div>
+    <button class="big out" id="btn-salir" type="button" hidden>Marcar salida</button>
+    <p class="msg" id="m-reloj"></p>
+  </section>
+
+  <section class="card">
+    <h2>Reportar un cambio</h2>
+    <p class="hint">Algo que cambió respecto a lo planeado. Queda en el historial de la obra.</p>
+    <label for="obra-c">Obra</label>
+    <select id="obra-c"></select>
+    <label for="cambio">Qué cambió</label>
+    <textarea id="cambio" placeholder="Ejemplo: la pared del baño salió de ladrillo, no de sheetrock."></textarea>
+    <button class="big" id="btn-cambio" type="button">Enviar cambio</button>
+    <p class="msg" id="m-cambio"></p>
+  </section>
+
+  <section class="card">
+    <h2>Subir un recibo</h2>
+    <p class="hint">Tómale la foto al recibo el mismo día de la compra.</p>
+    <label for="obra-r">Obra</label>
+    <select id="obra-r"></select>
+    <label for="foto">Foto del recibo</label>
+    <input id="foto" type="file" accept="image/*" capture="environment">
+    <div class="two">
+      <div><label for="monto">Monto</label><input id="monto" type="number" inputmode="decimal" step="0.01" placeholder="0.00"></div>
+      <div><label for="tienda">Tienda</label><input id="tienda" type="text" placeholder="Home Depot"></div>
+    </div>
+    <button class="big" id="btn-recibo" type="button">Subir recibo</button>
+    <p class="msg" id="m-recibo"></p>
+  </section>
+
+  <p style="text-align:center"><a href="./">Portal del equipo</a></p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+(async function () {
+  var cfg = window.PORTAL_CONFIG;
+  var sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  var $ = function (id) { return document.getElementById(id); };
+  var gate = $('gate');
+  function alto(txt, html) { if (html) { gate.innerHTML = txt; } else { gate.textContent = txt; } }
+
+  /* ---- sesión ---- */
+  var ses = await sb.auth.getUser();
+  var user = ses && ses.data ? ses.data.user : null;
+  if (!user) { alto('Inicia sesión en <a href="./">el portal</a> y vuelve a esta página.', true); return; }
+
+  var pr = await sb.from('profiles').select('id,full_name,status,perms').eq('id', user.id).single();
+  if (pr.error || !pr.data) { alto('No se pudo leer tu perfil: ' + ((pr.error || {}).message || 'sin datos')); return; }
+  var yo = pr.data;
+  if (yo.status !== 'approved') { alto('Tu cuenta todavía está en revisión. Avísale a Juliana.'); return; }
+
+  /* Sin permisos nuevos: esta página solo usa lo que la cuenta ya tiene.
+     Si el reloj está apagado para esta persona, se le dice, no se le prende. */
+  var puedeReloj = !!(yo.perms && yo.perms.clock);
+
+  var prj = await sb.from('projects').select('id,name,status').order('name');
+  if (prj.error) { alto('No se pudieron leer las obras: ' + prj.error.message); return; }
+  var obras = (prj.data || []).filter(function (p) { return p.status !== 'done'; });
+  if (!obras.length) { alto('No tienes obras asignadas. Avísale a Juliana para que te agregue.'); return; }
+
+  $('quien').textContent = yo.full_name;
+  ['obra', 'obra-c', 'obra-r'].forEach(function (id) {
+    var s = $(id);
+    obras.forEach(function (p) {
+      var o = document.createElement('option'); o.value = p.id; o.textContent = p.name; s.appendChild(o);
+    });
+  });
+  gate.hidden = true; $('app').hidden = false;
+
+  function aviso(id, txt, mal) {
+    var el = $(id); el.textContent = txt; el.className = 'msg ' + (mal ? 'bad' : 'ok');
+  }
+  function hora(iso) {
+    try { return new Date(iso).toLocaleTimeString('es-US', { hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return ''; }
+  }
+  function nombreObra(id) {
+    for (var i = 0; i < obras.length; i++) if (obras[i].id === id) return obras[i].name;
+    return 'la obra';
+  }
+  function ocupado(btn, si, textoOriginal) {
+    btn.disabled = si; btn.textContent = si ? 'Un momento…' : textoOriginal;
+  }
+
+  /* ---- 1. obra de hoy (reloj que ya existe) ---- */
+  var abierta = null;
+  async function verReloj() {
+    if (!puedeReloj) {
+      $('estado').innerHTML = '<span>El reloj está apagado en tu cuenta. Juliana lo prende desde Equipo.</span>';
+      $('entrar').hidden = true; $('btn-salir').hidden = true; return;
+    }
+    var r = await sb.from('time_entries').select('id,project_id,clock_in')
+      .eq('worker_id', yo.id).is('clock_out', null).maybeSingle();
+    if (r.error) { aviso('m-reloj', 'No se pudo leer el reloj: ' + r.error.message, true); return; }
+    abierta = r.data || null;
+    if (abierta) {
+      $('estado').innerHTML = '<span>Estás en</span> <b>' + nombreObra(abierta.project_id) +
+        '</b> <span>desde las ' + hora(abierta.clock_in) + '</span>';
+      $('entrar').hidden = true; $('btn-salir').hidden = false;
+      ['obra-c', 'obra-r'].forEach(function (id) { $(id).value = abierta.project_id; });
+    } else {
+      $('estado').innerHTML = '<span>Todavía no has marcado entrada hoy.</span>';
+      $('entrar').hidden = false; $('btn-salir').hidden = true;
+    }
+  }
+
+  $('btn-entrar').addEventListener('click', async function () {
+    var b = this; ocupado(b, true);
+    var r = await sb.rpc('clock_in', { p_project: $('obra').value });
+    ocupado(b, false, 'Marcar entrada');
+    if (r.error) { aviso('m-reloj', 'No se pudo marcar: ' + r.error.message, true); return; }
+    aviso('m-reloj', 'Entrada marcada. Buen día.');
+    await verReloj();
+  });
+
+  $('btn-salir').addEventListener('click', async function () {
+    var b = this; ocupado(b, true);
+    var r = await sb.rpc('clock_out');
+    ocupado(b, false, 'Marcar salida');
+    if (r.error) { aviso('m-reloj', 'No se pudo marcar la salida: ' + r.error.message, true); return; }
+    aviso('m-reloj', 'Salida marcada.');
+    await verReloj();
+  });
+
+  /* ---- 2. reportar un cambio (feed de la obra) ---- */
+  $('btn-cambio').addEventListener('click', async function () {
+    var texto = $('cambio').value.trim();
+    if (!texto) { aviso('m-cambio', 'Escribe qué cambió.', true); return; }
+    var b = this; ocupado(b, true);
+    var r = await sb.from('messages').insert({
+      project_id: $('obra-c').value, author_id: yo.id, kind: 'text', body: texto
+    });
+    ocupado(b, false, 'Enviar cambio');
+    if (r.error) { aviso('m-cambio', 'No se pudo enviar: ' + r.error.message, true); return; }
+    $('cambio').value = '';
+    aviso('m-cambio', 'Enviado. Queda en el historial de la obra.');
+  });
+
+  /* ---- 3. subir un recibo ---- */
+  /* La foto de un celular pesa 4 MB y al sol la subida se cae. Se reduce
+     a 1600px igual que en el portal, para que suba de una. */
+  function reducir(file, max, calidad) {
+    return new Promise(function (listo) {
+      if (!/^image\//.test(file.type) || !window.FileReader) return listo(file);
+      var fr = new FileReader();
+      fr.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var e = Math.min(1, max / Math.max(img.width, img.height));
+          if (e >= 1) return listo(file);
+          var c = document.createElement('canvas');
+          c.width = Math.round(img.width * e); c.height = Math.round(img.height * e);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          c.toBlob(function (bl) {
+            listo(bl ? new File([bl], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }) : file);
+          }, 'image/jpeg', calidad);
+        };
+        img.onerror = function () { listo(file); };
+        img.src = fr.result;
+      };
+      fr.onerror = function () { listo(file); };
+      fr.readAsDataURL(file);
+    });
+  }
+  function nombreSeguro(n) { return String(n).replace(/[^a-zA-Z0-9.\-_]/g, '_').slice(-60); }
+
+  $('btn-recibo').addEventListener('click', async function () {
+    var f = ($('foto').files || [])[0];
+    if (!f) { aviso('m-recibo', 'Tómale la foto al recibo primero.', true); return; }
+    var monto = $('monto').value === '' ? null : Number($('monto').value);
+    if (monto !== null && !(monto >= 0)) { aviso('m-recibo', 'El monto no se entiende.', true); return; }
+    var pid = $('obra-r').value;
+    var b = this; ocupado(b, true);
+    try {
+      var chico = await reducir(f, 1600, 0.82);
+      var ruta = pid + '/' + (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)) +
+                 '-' + nombreSeguro(chico.name);
+      var up = await sb.storage.from('project-files').upload(ruta, chico, { contentType: chico.type });
+      if (up.error) throw up.error;
+      var ins = await sb.from('messages').insert({
+        project_id: pid, author_id: yo.id, kind: 'receipt', body: '',
+        amount: monto, vendor: $('tienda').value.trim(), file_path: ruta, file_name: chico.name
+      });
+      if (ins.error) throw ins.error;
+      $('foto').value = ''; $('monto').value = ''; $('tienda').value = '';
+      aviso('m-recibo', 'Recibo subido.');
+    } catch (e) {
+      aviso('m-recibo', 'No se pudo subir: ' + (e.message || e), true);
+    }
+    ocupado(b, false, 'Subir recibo');
+  });
+
+  await verReloj();
+}().catch(function (e) {
+  document.getElementById('gate').textContent = 'Error: ' + (e.message || e);
+}));
+</script></body></html>
