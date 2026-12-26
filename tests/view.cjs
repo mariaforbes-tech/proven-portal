@@ -11,7 +11,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
  for(const name of ['finance-ops','finance-effects','finance-details','finance'])await p.addScriptTag({path:name+'.js'});
  await p.evaluate(async()=>{
  const builder=new Proxy({then(resolve){resolve({data:[]})}},{get(o,k){return o[k]||(()=>builder)}});
- window.API={sb:{from:()=>builder,rpc:async n=>n==='ps_fin_allowed'?{data:true}:window.down?{error:{code:'offline'}}:{data:{opening:null,weeks:Array.from({length:13},()=>({first_day:'2020-12-28',last_day:'2021-01-03'}))}}}};
+ window.API={sb:{from:()=>builder,rpc:async n=>n==='ps_fin_allowed'?{data:true}:window.down?{error:{code:'offline'}}:{data:{opening:null,weeks:Array.from({length:13},()=>({outgoing:0,realized:0,incoming:0,reserved:0,first_day:'2020-12-28',last_day:'2021-01-03'}))}}}};
  await PSCFO.mount(document.querySelector('#ps-cfo'))
  });
  for(const b of await p.locator('nav button').all()){
@@ -20,6 +20,8 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
  }
  await p.getByText('Weekly Budget',{exact:true}).click();
  assert.equal(await p.locator('tbody tr').count(),13);
+ assert.doesNotMatch(await p.locator('tbody').innerText(),/\$0\.00/);
+ assert.match(await p.locator('tbody').innerText(),/Sin registros/);
  await p.getByText('Vincular fuente',{exact:true}).click();
  await p.getByText(/Sin saldos nuevos/).waitFor({timeout:2500});
  await p.getByText('Nueva partida',{exact:true}).click();

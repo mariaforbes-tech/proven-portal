@@ -64,11 +64,14 @@ async function mount(root){
     let f=await read(db.rpc('ps_fin_forecast',{week_of:week,area:scope,scenario,cutoff:cut}));
     if(generation!==seq)return;
     const items=f.items||[],actual=f.actuals||[],rows=f.weeks,r=rows[0];
+    const hasOut=items.some(i=>i.kind==='out'||i.kind==='fixed');
+    const coverage={realized:actual.length>0,incoming:items.some(i=>i.kind==='income'),outgoing:hasOut,reserved:items.some(i=>i.kind==='reserve')};
+    const weeklyCell=(x,key)=>coverage[key]===false?'Sin registros':cash(x[key]);
     el(body,'p',scope+' · '+week+' — '+shift(week,6)+' · '+scenarios[scenario]+(cut?' · Corte '+cut:'')+' · Datos parciales hasta conciliación. La proyección usa asignaciones aprobadas de esta vista.');
     if(tab==='summary'||tab==='weekly'){
      let metrics=grid(body);
      function tile(name,v,detail){let b=button(metrics,name+'\n'+v,()=>go(detail));b.className='psmetric'}
-     tile('Apertura conciliada',cash(f.opening),'weekly');tile('Compromisos restantes',items.length?cash(r.outgoing):'Pendiente','fixed');
+     tile('Apertura conciliada',cash(f.opening),'weekly');tile('Compromisos restantes',hasOut?cash(r.outgoing):'Pendiente','fixed');
      tile('Reservas independientes',items.some(i=>i.kind==='reserve')?cash(r.reserved):'Pendiente','weekly');
      tile('Caja libre proyectada',cash(r.free),'weekly');tile('Cobros del escenario',items.some(i=>i.kind==='income')?cash(r.incoming):'Pendiente','weekly');
      tile('Primer déficit',f.opening==null?'Pendiente':f.first_deficit||'No previsto','weekly');
@@ -94,7 +97,8 @@ async function mount(root){
     }
     if(tab==='weekly'){
      const h=box(body,'Flujo móvil · hasta 13 semanas');
-     table(h,['Desde','Hasta','Inicio','Neto real','Entradas previstas','Salidas previstas','Cierre','Protegido','Libre','Mínimo libre','Δ original'],rows.map((x,i)=>[x.first_day,x.last_day,...['starting','realized','incoming','outgoing','ending','reserved','free','minimum'].map(k=>cash(x[k])),x.ending==null||f.approved?.weeks?.[i]?.ending==null?'Pendiente':cash(x.ending-f.approved.weeks[i].ending)]));
+     table(h,['Desde','Hasta','Inicio','Neto real','Entradas previstas','Salidas previstas','Cierre','Protegido','Libre','Mínimo libre','Δ original'],rows.map((x,i)=>[x.first_day,x.last_day,...['starting','realized','incoming','outgoing','ending','reserved','free','minimum'].map(k=>weeklyCell(x,k)),x.ending==null||f.approved?.weeks?.[i]?.ending==null?'Pendiente':cash(x.ending-f.approved.weeks[i].ending)]));
+     if(!items.length&&!actual.length)el(h,'p','Sin movimientos ni partidas del plan en este período. Los saldos bancarios no se han conciliado.');
      el(h,'p','El escenario confirmado excluye entradas probables. El conservador omite los cobros futuros. Todas las salidas previstas siguen vigentes. El menor saldo corresponde al cierre del día.');
      if(f.opening!=null)button(h,'Guardar versión aprobada',async e=>{
       if(!confirm('¿Guardar esta proyección como versión aprobada? La primera queda como base.'))return;
@@ -175,7 +179,7 @@ async function mount(root){
    if(generation!==seq||!root.isConnected)return;
    if(quiet&&panel.querySelector('form,details[open]'))return;
    panel.replaceChildren(body);lastKey=signature;lastDate=new Date().toLocaleString('es-US',{timeZone:'America/New_York'});
-   status.textContent='Lectura del portal · '+lastDate+' NY · F1.1 · Integridad 2';
+   status.textContent='Lectura del portal · '+lastDate+' NY · F1.1 · Integridad 4';
   }catch(err){
    if(generation!==seq)return;
    if(err.code==='42501'||err.code==='PGRST301'||err.code==='PGRST303'){panel.replaceChildren();lastKey=''}
