@@ -41,7 +41,7 @@
   }
   window.PSOps=async function(root,db,tab){
     const holder=el('div')
-    const projects=await get(db,'ps_ops_projects')
+    const projects=await get(db,'ps_ops_verified')
     projects.sort((a,b)=>a.name.localeCompare(b.name))
     if(!projects.length){line(root,'No se encontraron obras accesibles.');return}
     const picker=field(holder,'Obra','project',projects.map(r=>[r.id,r.name+' · '+r.id.slice(0,8)]))
@@ -61,7 +61,7 @@
       const ops=Object.assign({},tabs[tab],{exception:'Registrar discrepancia'})
       const labor=tab==='labor',ar=tab==='ar'
       const [rows,entries,docs,collections,expenses,people,debts,rates,payments,trackers,shifts,mats,arRows]=await Promise.all([
-        get(db,'ps_ops_projects','*',null).then(x=>x.filter(r=>r.id===pid)),
+        get(db,'ps_ops_verified','*',null).then(x=>x.filter(r=>r.id===pid)),
         scoped('ps_ops_entries'),
         ar?scoped('documents','id,kind,number,total,status,issued_on,due_on'):[],
         ar?scoped('client_payments','id,label,amount,paid_on,due_on'):[],
@@ -82,9 +82,12 @@
       const docTitle=d=>d.kind+' #'+d.number+' · '+d.status+' · '+money(d.total)
       const cTitle=c=>(c.paid_on||c.due_on||'Sin fecha')+' · '+c.label+' · '+money(c.amount)
       if(!p.ready)line(page,'Cifras parciales de registros vinculados. Conciliar antes de decidir gastos, cobros o reservas.')
+      for(const e of p.evidence||[])line(page,e.day+' · '+e.text+' · '+e.source);
+      if(p.blocked)line(page,'Conciliación pendiente. Los documentos se muestran como referencia y no generan una orden de cobro.');
+      if(labor)line(page,'Sin coincidencia por día, obra y trabajador · marcaciones '+p.attendance_unlinked+' · jornadas '+p.labor_unlinked+'. Revisar antes de crear otro registro.');
       const metrics=el('div',null,'psgrid');page.append(metrics)
       const labels=ar?{original:'Contrato vinculado',approved_changes:'Cambios aprobados',contract_value:'Contrato actualizado',billed:'Facturación neta',collected:'Cobros aplicados',residual:'Por facturar',outstanding:'Por cobrar',due:'Exigible',undated:'Sin fecha',future:'Futura',milestones:'Hitos sin pago informado'}:labor?{labor_cost:'Devengado',labor_paid:'Aplicado',labor_due:'Pendiente'}:
-        {tracker_contract:'Contrato en Tracker',original:'Contrato validado',approved_changes:'Cambios aprobados',contract_value:'Valor vigente',allowance:'Allowance incluido',budget:'Presupuesto de costo',other_cost:'Otros costos devengados',other_paid:'Otros pagos vinculados',mat_accrued:'Material devengado',mat_paid:'Material pagado neto',committed:'Órdenes pendientes',materials_left:'Material sin contratar',subcontract_left:'Subcontratos por contratar',labor_left:'Mano de obra restante sin contratar',other_commitments:'Otros compromisos',incurred:'Costo incurrido vinculado',paid:'Costos pagados vinculados',unclassified:'Gastos por vincular',accrued_due:'Devengos impagos documentados',ctc:'Cost to Complete',eac:'Estimate at Completion',reserve:'Reserva estimada',margin:'Margen estimado',profit:'Utilidad al cierre',cash_flow:'Cobros aplicados menos pagos vinculados'}
+        {tracker_contract:'Contrato registrado en Projects',original:'Contrato validado',approved_changes:'Cambios aprobados',contract_value:'Valor vigente',allowance:'Allowance incluido',budget:'Presupuesto de costo',other_cost:'Otros costos devengados',other_paid:'Otros pagos vinculados',mat_accrued:'Material devengado',mat_paid:'Material pagado neto',committed:'Órdenes pendientes',materials_left:'Material sin contratar',subcontract_left:'Subcontratos por contratar',labor_left:'Mano de obra restante sin contratar',other_commitments:'Otros compromisos',incurred:'Costo incurrido vinculado',paid:'Costos pagados vinculados',unclassified:'Gastos por vincular',accrued_due:'Devengos impagos documentados',ctc:'Cost to Complete',eac:'Estimate at Completion',reserve:'Reserva estimada',margin:'Margen estimado',profit:'Utilidad al cierre',cash_flow:'Cobros aplicados menos pagos vinculados'}
       for(const [k,title] of Object.entries(labels)){
         const b=box(metrics,title)
         line(b,k==='margin'&&p[k]!=null?(100*p[k]).toFixed(2)+' %':money(p[k]))
@@ -92,7 +95,7 @@
       if(ar){
         const b=box(page,'Documentos y aplicaciones')
         for(const d of docs)line(b,docTitle(d)+' · '+(d.issued_on||'Sin emisión'))
-        for(const d of arRows)line(b,'Factura #'+d.number+' · '+d.aging+' · '+(d.due_on||'Sin fecha')+' · aplicada '+money(d.collected)+' · saldo '+money(d.balance))
+        for(const d of arRows)line(b,'Factura #'+d.number+' · '+d.aging+' · '+(d.due_on||'Sin fecha')+' · aplicada '+money(d.collected)+(p.ar_ok?' · saldo ':' · diferencia documental sin conciliar ')+money(d.balance))
         for(const c of collections)line(b,(c.paid_on?'Cobro informado · ':'Hito · ')+cTitle(c))
         line(b,'Los hitos no se suman a las facturas. Validar soporte de cobro antes de aplicar. Sin avisos automáticos.')
       }else if(labor){

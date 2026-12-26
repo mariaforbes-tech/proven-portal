@@ -124,23 +124,23 @@ async function iniciarControl(sb,yo,root){
   try{
    projects=await all('projects','id,name,client,status,contract,created_at');
    syncProjects();
-   const [pays,costs,debts]=await Promise.all([all('client_payments','id,project_id,amount,paid_on,created_at'),all('expenses','id,project_id,amount,spent_on,created_at'),all('payables','id,project_id,amount,paid,settled_on,created_at')]);
+   const [pays,costs,debts,verified]=await Promise.all([all('client_payments','id,project_id,amount,paid_on,created_at'),all('expenses','id,project_id,amount,spent_on,created_at'),all('payables','id,project_id,amount,paid,settled_on,created_at'),all('ps_ops_verified','*')]);
    asof.textContent='Consulta '+new Date().toLocaleString('es-US',{timeZone:'America/New_York'})+' NY · Solo registros del portal. Contrastar con el corte antes de cobrar.';
    for(const p of projects.filter(v=>v.status==='active').sort((a,b)=>a.name.localeCompare(b.name))){
     const related=v=>v.project_id===p.id;
     const cp=pays.filter(related),ex=costs.filter(related),ob=debts.filter(related);
     const paid=cp.filter(x=>x.paid_on&&x.paid_on<=today);
-    const income=paid.length?sum(paid,x=>x.amount):null;
-    const cost=ex.length?sum(ex,x=>x.amount):null;
+    const v=verified.find(x=>x.id===p.id);const income=v?.collected;
+    const cost=v?.incurred;
     const pending=ob.length?sum(ob.filter(x=>!x.settled_on),x=>Math.max(0,x.amount-x.paid)):null;
-    const value=p.contract==null?null:Number(p.contract);
+    const value=v?.contract_value;
     const latest=[...cp,...ex,...ob].flatMap(x=>[x.created_at,x.spent_on,x.paid_on,x.settled_on]).filter(Boolean).sort().pop();
     const box=add(projectBox,el('article','','rev')).lastChild;
     add(box,el('h3',p.name),el('p',p.client+' · Activo'));
     const grid=add(box,el('div','','fila')).lastChild;
-    const pairs=[['Contrato registrado',value],['Cobros registrados',income],['Diferencia provisional',value==null||income==null?null:value-income],['Gastos registrados',cost],['Obligaciones abiertas',pending]];
+    const pairs=[['Contrato validado',value],['Cobros aplicados',income],['Exigible',v?.due],['Costo devengado vinculado',cost],['Obligaciones abiertas',pending]];
     pairs.forEach(([title,v])=>add(grid,add(el('div',title+' '),el('b',money(v)))));
-    hint(box,'Último registro financiero visible: '+(latest?.slice(0,10)||'sin fecha')+'. La diferencia no es una factura ni incluye ajustes sin registrar.');
+    for(const x of v?.evidence||[])hint(box,x.day+' · '+x.text+' · '+x.source);hint(box,'Último registro financiero visible · '+(latest?.slice(0,10)||'sin fecha')+'. Los hitos sin conciliar no son cobros exigibles.');
     const mismatch=value!=null&&cp.length>0&&Math.abs(sum(cp,x=>x.amount)-value)>.005;
     if(mismatch) add(box,el('b','Revisar cobros antes de facturar. El calendario de pagos suma '+money(sum(cp,x=>x.amount))+' y difiere del contrato registrado.','msg bad'));
     const details=add(box,el('details')).lastChild;

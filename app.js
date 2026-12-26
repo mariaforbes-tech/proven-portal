@@ -233,6 +233,7 @@
           if (!email.value.trim()) { err.textContent = t('reset_need'); return; }
           try { await API.reset(email.value.trim()); toast(t('reset_sent')); } catch (x) { err.textContent = errText(x); }
         } }, t('forgot'))));
+        if (API.live) card.append(h('small',{class:'hint'},'Proven · F1.1 · Integridad 2'));
         if (!API.live) card.append(h('p', { class: 'hint' }, t('demo_creds')));
       } else {
         const f = { name: h('input', { required: true, autocomplete: 'name' }), phone: h('input', { type: 'tel', required: true, autocomplete: 'tel', placeholder: '(555) 555-5555' }),
@@ -344,21 +345,56 @@
   };
   const todoItems = (items) => items.filter(s => (s.kind || 'phase') === 'todo' && !String(s.notes || '').startsWith('POINTS_V1|'));
 
-  function scopeStats(items, project) {
-    const pts = pointItems(items);
-    if (pts.length) {
-      const all = pts.reduce((z,x) => z+Number(x.weight||0),0);
-      const done = pts.reduce((z,x) => z+Number(pointData(x).earned||0),0);
-      return {pct:all?Math.round(100*done/all):0,done:pts.filter(x=>Number(pointData(x).earned||0)>=Number(x.weight||0)).length,
-        total:pts.length,has:true,manual:false,points:done,totalPoints:all,provisional:true};
-    }
-    const once=onceItems(items);
-    if(!once.length && project && project.pct_manual!=null)
-      return {pct:Number(project.pct_manual)||0,done:0,total:0,has:false,manual:true};
-    const tot=once.reduce((z,x)=>z+Number(x.weight||1),0);
-    const dn=once.filter(x=>x.status==='done').reduce((z,x)=>z+Number(x.weight||1),0);
-    return {pct:tot?Math.round(dn*100/tot):0,done:once.filter(x=>x.status==='done').length,
-      total:once.length,has:once.length>0,manual:false};
+  // Unified summaries are never copied into local storage. Operational users keep their scope access.
+  const hasValue=n=>(typeof n==='number'||typeof n==='string'&&n.trim()!=='')&&Number.isFinite(Number(n));
+  const verifiedMoney=n=>hasValue(n)?money(n):'Sin verificar';
+  const verifiedPct=n=>hasValue(n)&&Number(n)>=0&&Number(n)<=100?Number(n).toLocaleString('es-US',{maximumFractionDigits:2})+' %':'Sin verificar';
+  function knownSum(list,pick) {
+    if(!list.length||!list.every(x=>hasValue(pick(x)))) return null;
+    const cents=list.reduce((s,x)=>s+Math.round(Number(pick(x))*100),0);
+    return Number.isSafeInteger(cents)?cents/100:null;
+  }
+  function projectIntegrity(p) {
+    return isFinance() && p?.id && p.integrity?.id===p.id ? p.integrity : null;
+  }
+  function integrityMetrics(row) {
+    if(!row||!isFinance())return null;
+    const valid=row.ready===true;
+    const data=[
+      ['Contrato',verifiedMoney(row.contract_value)],['Facturado',verifiedMoney(row.billed)],
+      ['Cobrado',verifiedMoney(row.collected)],['Por cobrar',verifiedMoney(row.outstanding)],
+      ['Exigible a hoy',verifiedMoney(row.due)],['Falta por facturar',verifiedMoney(row.residual)],['Costo incurrido',verifiedMoney(row.incurred)],
+      ['Avance financiero',verifiedPct(row.financial_pct)],['Físico',verifiedPct(row.physical_pct)],
+      ['Tareas',verifiedPct(row.task_pct)],['Ponderación operativa',verifiedPct(row.weighted_pct)],
+      ['Referencia manual',verifiedPct(row.manual_pct)],['Asistencias',row.attendance_count??'Sin verificar'],
+      ['Jornadas',row.shift_count??'Sin verificar'],['Asignaciones',row.assigned_count||'Sin registro'],['Materiales marcados comprados',row.materials_count?row.bought_count+' / '+row.materials_count:'Sin registro'],
+      ['Última bitácora',row.log_day||'Sin registro'],['Última jornada',row.labor_day||'Sin registro'],['Última marcación',row.attendance_day||'Sin registro'],
+      ['Costo laboral registrado',verifiedMoney(row.labor_cost)],['Gastos registrados sin sumar a devengos',verifiedMoney(row.recorded_expenses)],
+      ['Pagos informados',verifiedMoney(row.reported_receipts)],['Hitos sin pago informado',verifiedMoney(row.milestones)],['Costo por terminar',verifiedMoney(row.ctc)],
+      ['Resultado',valid?verifiedMoney(row.profit):'Sin validar'],
+      ['Margen',valid&&hasValue(row.margin)?(100*Number(row.margin)).toFixed(2)+' %':'Sin validar']
+    ];
+    return h('div',{class:'card'},h('small',null,'Control de obra · '+row.id+' · '+(valid?'Verificado':'Parcial · revisar fuentes')),
+      h('div',{class:'stats'},data.map(([name,value])=>h('div',{class:'stat'},h('span',null,name),h('b',null,value)))),
+      h('details',null,h('summary',null,'Origen · Antes de ajustes, sin sumar al resultado'),
+        [['Contrato','contract_value'],['Facturado','billed'],['Cobrado','collected'],['Por cobrar','outstanding'],['Exigible','due']]
+          .map(([label,key])=>h('p',null,label+' · '+verifiedMoney(row['raw_'+key])))),
+      row.tracker?h('details',null,h('summary',null,'Project Tracker · fila '+row.source_row+' · corte '+row.source_revision.slice(0,10)),
+        Object.entries(row.tracker).filter(([k])=>!['ID portal','source_row'].includes(k)).map(([k,v])=>h('p',null,k+' · '+(v??'Sin dato')))):null,
+      Array.isArray(row.issues)?row.issues.map(x=>h('p',{class:'warn'},String(x))):null);
+  }
+  function integrityOverview(projects) {
+    if(!projects.some(projectIntegrity))return null;
+    return h('details',{class:'card'},h('summary',null,'Control por obra · '+projects.length),
+      projects.map(p=>h('details',null,h('summary',null,p.name+' · '+(projectIntegrity(p)?.ready===true?'Verificado':'Revisión pendiente')),integrityMetrics(projectIntegrity(p)))));
+  }
+  function progressLabel(row,items) {
+    if(row) return h('div',{class:'prog'},h('div',null,
+      h('b',null,'Avance físico · '+verifiedPct(row.physical_pct)),
+      h('small',null,'Tareas · '+verifiedPct(row.task_pct)+' · '+(row.task_done??'—')+' / '+(row.task_count??'—')),
+      h('small',null,'Asignaciones · '+(row.assigned_count||'Sin registro'))));
+    const tasks=Array.isArray(items)?todoItems(items):[];
+    return h('div',{class:'prog'},h('small',null,tasks.length?'Tareas visibles completadas · '+tasks.filter(x=>x.status==='done').length+' / '+tasks.length:'Avance físico sin verificar'));
   }
   function pointAdminPane(items) {
     const pts=pointItems(items).sort((a,b)=>Number(a.sort||0)-Number(b.sort||0));
@@ -367,10 +403,10 @@
       h('h3',null,'Puntos internos D37 · ponderación provisional'),
       h('p',{class:'mut small'},'La clienta solo ve porcentajes. Actualizar los puntos de una subpartida exige revisar la evidencia y conciliar su total con el paquete. No sumar dos veces compras/instalaciones.'),
       pts.map(x=>{
-        const m=pointData(x), earned=Number(m.earned||0), total=Number(x.weight||0);
+        const m=pointData(x), earned=m.earned, total=x.weight;
         return h('details',{style:'border-top:1px solid #e5e7eb;padding:10px 0'},
           h('summary',null,h('b',null,x.title.replace(/^D37PM\s*\|\s*/,'')),
-            h('span',{style:'margin-left:10px'},earned+' / '+total+' pts · '+(total?Math.round(earned*100/total):0)+'%')),
+            h('span',{style:'margin-left:10px'},hasValue(earned)&&hasValue(total)&&total>0&&earned>=0&&Number(earned)<=Number(total)?earned+' / '+total+' puntos internos':'Puntos sin verificar')),
           (m.subscopes||[]).map(a=>h('div',{style:'display:flex;justify-content:space-between;gap:8px;padding:4px 8px'},
             h('span',null,a.title),h('b',null,a.earned+' / '+a.points))));
       }));
@@ -378,8 +414,8 @@
   function dayAdminPane(items) {
     const days=items.filter(x=>String(x.notes||'').startsWith('SCHEDULE_V1|')).sort((a,b)=>String(a.starts_on).localeCompare(String(b.starts_on)));
     if(!days.length)return null;
-    return h('div',{class:'card'},h('h3',null,'Plan diario de obra · 30 nov–18 dic'),
-      h('p',{class:'mut small'},'Fechas de trabajo propuestas hasta confirmar responsables, entregas, permisos y tiempos de secado. La limpieza del 17 y entrega objetivo del 18 están priorizadas.'),
+    return h('div',{class:'card'},h('h3',null,'Plan diario de obra'),
+      h('p',{class:'mut small'},'Fechas de trabajo propuestas hasta confirmar responsables, entregas, permisos y tiempos de secado.'),
       days.map(x=>{
         let d={};try{d=JSON.parse(String(x.notes).slice('SCHEDULE_V1|'.length));}catch(e){}
         return h('details',{style:'border-top:1px solid #e5e7eb;padding:8px 0'},
@@ -388,36 +424,18 @@
           h('p',{class:'mut small'},'Dependencias: '+(d.dependency||'')));
       }));
   }
-  function ring(pct, size) {
-    const s = size || 52, r = (s - 7) / 2, c = 2 * Math.PI * r;
-    const e = h('span', { class: 'ring', 'aria-label': pct + '%' });
-    e.innerHTML = '<svg viewBox="0 0 ' + s + ' ' + s + '" width="' + s + '" height="' + s + '">'
-      + '<circle cx="' + s / 2 + '" cy="' + s / 2 + '" r="' + r + '" fill="none" stroke="#EFEDE6" stroke-width="5"/>'
-      + '<circle cx="' + s / 2 + '" cy="' + s / 2 + '" r="' + r + '" fill="none" stroke="#C9A84C" stroke-width="5" stroke-linecap="round"'
-      + ' stroke-dasharray="' + c.toFixed(1) + '" stroke-dashoffset="' + (c * (1 - pct / 100)).toFixed(1) + '" transform="rotate(-90 ' + s / 2 + ' ' + s / 2 + ')"/>'
-      + '<text x="50%" y="50%" text-anchor="middle" dy="0.35em" font-size="' + (s * 0.3) + '" font-weight="800" fill="#0B1330">' + pct + '</text></svg>';
-    return e;
-  }
-
   let projFilter = 'active';
   let projTouched = false;
   async function viewProjects(main) {
     if (S.projectId) return viewProject(main, S.projectId);
     const [list, allScope] = await Promise.all([API.projects(), API.allScope().catch(() => [])]);
-    /* Un proyecto terminado NO está cerrado si todavía le deben o se le debe.
-       Sin esto, Jersey City desaparecía de la lista con $2,370 por cobrar adentro. */
-    let owedIn = {}, owedOut = {};
-    if (isViewer()) {
-      const [cps, pys] = await Promise.all([API.clientPayments(), API.payables()]);
-      cps.forEach((c) => { if (!c.paid_on) owedIn[c.project_id] = (owedIn[c.project_id] || 0) + Number(c.amount || 0); });
-      pys.forEach((y) => { const d = Number(y.amount || 0) - Number(y.paid || 0); if (d > 0) owedOut[y.project_id] = (owedOut[y.project_id] || 0) + d; });
-    }
-    const openMoney = (p) => (owedIn[p.id] || 0) + (owedOut[p.id] || 0);
-    const withMoney = list.filter((p) => openMoney(p) > 0);
+    const withMoney=list.filter(p=>{
+      const r=projectIntegrity(p);
+      return r && [r.outstanding,r.due,r.residual].some(n=>hasValue(n)&&Number(n)>0);
+    });
+    if(!withMoney.length&&projFilter==='money')projFilter='all';
     const people = isViewer() ? await API.profiles() : [];
     const pmap = {}; people.forEach((p) => { pmap[p.id] = p; });
-    /* Al entrar, si hay plata abierta esa es la lista que importa. */
-    if (projFilter === 'active' && !projTouched && withMoney.length) projFilter = 'money';
     const filtered = projFilter === 'money' ? withMoney
       : list.filter((p) => projFilter === 'all' || p.status === projFilter);
     const cnt = (k) => k === 'all' ? list.length : k === 'money' ? withMoney.length : list.filter((p) => p.status === k).length;
@@ -425,28 +443,21 @@
     if (withMoney.length) keys.unshift('money');
     const chips = keys.map((k) => h('button', { type: 'button', class: 'fchip' + (projFilter === k ? ' on' : '') + (k === 'money' ? ' money' : ''),
       onclick: () => { projFilter = k; projTouched = true; refresh(); } },
-      t(k === 'all' ? 'all' : k === 'money' ? 'f_money' : 'st_' + k), ' ', h('span', { class: 'cnt' }, cnt(k))));
-    const totIn = withMoney.reduce((a, p) => a + (owedIn[p.id] || 0), 0);
-    const totOut = withMoney.reduce((a, p) => a + (owedOut[p.id] || 0), 0);
+      k==='money'?'Cobrar o facturar':t(k==='all'?'all':'st_'+k), ' ', h('span', { class: 'cnt' }, cnt(k))));
     fill(main, secH(t('tab_projects'), isStaff() ? h('button', { class: 'btn sm', type: 'button', onclick: () => projectEditor(null, people) }, ico('plus', 16), t('new_project')) : null),
       h('div', { class: 'fchips' }, chips),
-      (projFilter === 'money' && withMoney.length) ? h('div', { class: 'moneybar' },
-        totIn ? h('div', null, h('small', null, t('f_in')), h('b', null, money(totIn))) : null,
-        totOut ? h('div', { class: 'out' }, h('small', null, t('f_out')), h('b', null, money(totOut))) : null) : null,
+      integrityOverview(filtered),
       filtered.length ? h('div', { class: 'grid' }, filtered.map((p) => {
         const fore = p.members.find((m) => m.role === 'foreman');
-        const st = scopeStats(allScope.filter((s) => s.project_id === p.id), p);
+        const summary=projectIntegrity(p);
         return h('button', { class: 'card pcard', type: 'button', onclick: () => { S.projectId = p.id; S.ptab = 'scope'; refresh(); } },
           h('div', { class: 'row between' }, h('h3', null, p.name), statusChip(p.status)),
           p.client ? h('p', { class: 'mut' }, p.client) : null,
-          h('div', { class: 'prog' }, ring(st.pct), h('div', null,
-            h('b', null, t('pct_done')), st.has ? h('small', null, t('of_scope', { a: st.done, b: st.total }))
-              : h('small', null, st.manual ? t('from_tracker') : t('no_scope')))),
-          (owedIn[p.id] || owedOut[p.id]) ? h('div', { class: 'row gap wrap owed' },
-            owedIn[p.id] ? chip(t('f_in') + ' ' + money(owedIn[p.id]), 'warn') : null,
-            owedOut[p.id] ? chip(t('f_out') + ' ' + money(owedOut[p.id]), 'bad') : null) : null,
+          progressLabel(summary,allScope.filter(s=>s.project_id===p.id)),
+          summary?.issues?.length ? h('small',{class:'warn'},summary.evidence?.[0]?.text||summary.issues.find(x=>/decisi[oó]n|juliana|confirmad|aprobado/i.test(x))||summary.issues[0]) : null,
+          summary?h('small',null,'Cobrar '+verifiedMoney(summary.outstanding)+' · Exigible '+verifiedMoney(summary.due)+' · Facturar '+verifiedMoney(summary.residual)):null,
           p.address ? h('p', { class: 'addr' }, ico('pin', 14), p.address) : null,
-          h('div', { class: 'row gap' }, chip(t('n_people', { n: p.members.length }), 'mut'), fore && pmap[fore.worker_id] ? chip(t('foreman') + ': ' + pmap[fore.worker_id].full_name.split(' ')[0], 'gold') : null));
+          h('div', { class: 'row gap' }, chip(p.members.length?t('n_people', { n: p.members.length }):'Sin asignación registrada', 'mut'), fore && pmap[fore.worker_id] ? chip(t('foreman') + ': ' + pmap[fore.worker_id].full_name.split(' ')[0], 'gold') : null));
       })) : empty(t('no_projects'), isStaff() ? t('no_projects_staff') : t('no_projects_worker')));
   }
 
@@ -476,7 +487,7 @@
         starts_on: f.starts.value, ends_on: f.ends.value, contract: f.contract.value === '' ? null : Number(f.contract.value), notes: f.notes.value.trim() }, members); m.close(); toast(t('saved')); refresh(); });
     } }, field(t('proj_name'), f.name), h('div', { class: 'two' }, field(t('client'), f.client), field(t('status'), f.status)), field(t('address'), f.address),
     h('div', { class: 'two' }, field(t('start_date'), f.starts), field(t('end_date'), f.ends)),
-    field(t('contract_value') + ' ($)', f.contract, t('health_hint')), field(t('notes'), f.notes),
+    field(t('contract_value') + ' ($)', f.contract, 'Referencia inicial. Los cambios aprobados se verifican por separado.'), field(t('notes'), f.notes),
     h('fieldset', { class: 'grp' }, h('legend', null, t('team')), rows.length ? rows.map((r) => r.el) : h('p', { class: 'mut' }, t('no_approved'))), err,
     h('div', { class: 'acts' }, p ? h('button', { class: 'btn ghost danger-t', type: 'button', onclick: async () => { if (await askConfirm(t('del_project_q'))) { await API.deleteProject(p.id); m.close(); S.projectId = null; refresh(); } } }, t('delete')) : null, save));
     const m = modal(p ? t('edit_project') : t('new_project'), body, { wide: true });
@@ -488,6 +499,7 @@
      con $1,500 por cobrar un mes después de que lo pagaran. Marcar un pago tiene
      que ser un botón, no un favor que alguien te hace. */
   async function moneyPane(body, p) {
+    let initial=true;
     fill(body, spin());
 
     function payModal(row) {
@@ -560,6 +572,7 @@
       const m = modal(row.id ? t('mny_edit_out') : t('mny_add_out'),
         h('form', { class: 'mb frm', onsubmit: (e) => { e.preventDefault(); run(save, async () => {
           const amt = Number(f.amount.value), pd = Number(f.paid.value || 0);
+          if(pd>amt)throw new Error('El abono excede el importe. Verifica el crédito por separado.');
           await API.savePayable({
             id: row.id, project_id: p.id, payee: f.payee.value.trim(),
             amount: amt, paid: pd, notes: f.notes.value.trim(),
@@ -578,16 +591,13 @@
     }
 
     async function draw() {
-      let cps, pys;
+      let cps, pys, summary;
       try {
-        const r = await Promise.all([API.clientPayments(), API.payables()]);
+        const r = await Promise.all([API.clientPayments(), API.payables(),initial?[p]:isFinance()?API.projects():[]]);
+        summary=projectIntegrity(r[2].find(item=>item.id===p.id));initial=false;
         cps = r[0].filter((x) => x.project_id === p.id).sort((a, b) => (a.sort || 0) - (b.sort || 0));
         pys = r[1].filter((x) => x.project_id === p.id);
       } catch (e) { fill(body, empty(t('err_generic'), errText(e))); return; }
-
-      const paid = cps.filter((x) => x.paid_on).reduce((a, x) => a + Number(x.amount || 0), 0);
-      const open = cps.filter((x) => !x.paid_on).reduce((a, x) => a + Number(x.amount || 0), 0);
-      const out = pys.reduce((a, x) => a + Math.max(0, Number(x.amount || 0) - Number(x.paid || 0)), 0);
 
       const inRow = (x) => h('div', { class: 'ckrow sel' + (x.paid_on ? ' set' : '') },
         h('div', { class: 'tx' }, h('b', null, L(x, 'label')),
@@ -600,21 +610,17 @@
         h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => payModal(x) }, ico('edit', 15)));
 
       const outRow = (x) => {
-        const left = Math.max(0, Number(x.amount || 0) - Number(x.paid || 0));
+        const left = hasValue(x.amount)&&hasValue(x.paid)?Math.round((Number(x.amount)-Number(x.paid))*100)/100:null;
         return h('div', { class: 'ckrow sel' + (left ? '' : ' set') },
           h('div', { class: 'tx' }, h('b', null, x.payee),
-            h('small', null, [x.notes, t('mny_of_total', { a: money(x.paid || 0), b: money(x.amount) })].filter(Boolean).join(' · '))),
-          h('b', { class: 'amt' }, money(left)),
-          left ? chip(t('f_out'), 'bad') : chip(t('mny_out_done'), 'ok'),
+            h('small', null, [x.notes, t('mny_of_total', { a: verifiedMoney(x.paid), b: verifiedMoney(x.amount) })].filter(Boolean).join(' · '))),
+          h('b', { class: 'amt' }, verifiedMoney(left)),
+          left===null||left<0||(left>0&&x.settled_on)?chip('Revisar','warn'):left ? chip(t('f_out'), 'bad') : chip(t('mny_out_done'), 'ok'),
           h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => owedModal(x) }, ico('edit', 15)));
       };
 
-      fill(body,
-        h('div', { class: 'stats' },
-          h('div', { class: 'stat' }, h('span', null, t('mny_collected')), h('b', null, money(paid))),
-          h('div', { class: 'stat' + (open ? ' warn' : '') }, h('span', null, t('f_in')), h('b', null, money(open))),
-          h('div', { class: 'stat' + (out ? ' bad' : '') }, h('span', null, t('f_out')), h('b', null, money(out)))),
-
+      fill(body,integrityMetrics(summary),
+        h('p',{class:'mut'},'Detalle operativo de cuotas y proveedores. Una cuota programada no acredita factura ni cobro.'),
         h('h3', { class: 'sub' }, t('mny_in')),
         cps.length ? h('div', { class: 'cklist' }, cps.map(inRow)) : empty(t('mny_no_in')),
         isStaff() ? h('div', { class: 'acts' }, h('button', { class: 'btn ghost sm', type: 'button',
@@ -686,7 +692,7 @@
     } catch (e) { console.warn(e); fill(box, empty(t('err_generic'), errText(e))); return; }
     const recur = items.filter((s) => s.cadence !== 'once');
     const once = onceItems(items).slice().sort((a, b) => a.sort - b.sort);
-    const st = scopeStats(items, p);
+    const summary=projectIntegrity(p);
     const canMove = isStaff() || myRole === 'foreman';
     const today = new Date(), tkey = dkey(today), wkey = weekKey(today);
     const hasCheck = (id, per) => checks.some((c) => c.item_id === id && c.period === per);
@@ -776,10 +782,9 @@
     };
 
     fill(box,
-      pointAdminPane(items),
+      isViewer()?pointAdminPane(items):null,
       dayAdminPane(items),
-      h('div', { class: 'card where' }, ring(st.pct, 72),
-        h('div', null, h('h3', null, t('scope_where')), h('p', { class: 'mut' }, st.points != null ? st.points + ' / ' + st.totalPoints + ' puntos internos · modelo provisional' : st.has ? t('of_scope', { a: st.done, b: st.total }) : st.manual ? t('from_tracker') : t('no_scope')))),
+      progressLabel(summary,items),
       banners.length ? h('div', { class: 'bans' }, banners.map(([k, txt]) => h('div', { class: 'ban ' + k }, k === 'won' ? ico('check', 20) : ico('clock', 20), h('b', null, txt)))) : null,
       h('div', { class: 'sech', style: 'margin-top:4px' }, h('h3', { class: 'sub', style: 'margin:0' }, t('daily_check'), ' ', chip(String(tHoy.length), tHoy.length ? 'warn' : 'ok')),
         isStaff() ? h('button', { class: 'lnk', type: 'button', onclick: () => taskEditor(null, pid, () => scopePane(box, p, names, myRole, go), 'todo') }, t('add_todo')) : null),
@@ -798,22 +803,7 @@
         isStaff() ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => taskEditor(null, pid, () => scopePane(box, p, names, myRole, go)) }, ico('plus', 16), t('add_task')) : null),
       once.length ? h('div', { class: 'slist' }, once.map(taskRow)) : empty(t('no_scope'), isStaff() ? t('no_scope_staff') : ''),
       h('button', { class: 'btn big mats', type: 'button', onclick: () => go('materials') }, ico('receipt', 20), t('materials_needed')),
-      isViewer() ? h('div', { id: 'healthslot' }) : null);
-    /* La plata solo la ve quien la tiene que ver */
-    const hs = box.querySelector('#healthslot');
-    if (hs && !st.provisional) fillHealth(hs, p, st.pct);
-    else if (hs && st.provisional) fill(hs, h('div', {class:'card'},h('p',{class:'mut small'},
-      'El avance por puntos es operativo y provisional; no representa porcentaje facturable, ingresos devengados ni margen del proyecto.')));
-  }
-  async function fillHealth(slot, p, pct) {
-    if (!p.contract) { fill(slot, isStaff() ? h('p', { class: 'mut small' }, t('set_contract')) : null); return; }
-    try {
-      const exp=await API.expenses('2000-01-01','2100-01-01');
-      const costs=exp.filter(e=>e.project_id===p.id);
-      fill(slot,h('div',{class:'card'},h('h3',null,'Gastos registrados'),
-        h('p',null,costs.length?money(costs.reduce((a,e)=>a+finCents(e.amount),0)/100):'Sin gastos registrados'),
-        h('small',null,'Recibos solo como soporte. El avance por puntos no determina el margen ni el ingreso devengado.')));
-    } catch (e) { fill(slot,empty('Información no disponible')); }
+      integrityMetrics(summary));
   }
 
   function taskEditor(s, pid, done, preKind) {
@@ -856,11 +846,11 @@
         h('small', null, [m.qty, m.vendor, m.est_cost ? money(m.est_cost) : '', m.needed_by ? fDate(m.needed_by + 'T12:00:00', { month: 'short', day: 'numeric' }) : '',
           m.bought && m.bought_by ? t('bought_by_on', { n: names[m.bought_by] || '—', d: fDate(m.bought_on + 'T12:00:00', { month: 'short', day: 'numeric' }) }) : ''].filter(Boolean).join(' · '))),
       isStaff() ? h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => materialEditor(m, p.id, () => materialsPane(box, p, names, canAdd)) }, ico('edit', 15)) : null);
-    const total = pend.reduce((s, m) => s + Number(m.est_cost || 0), 0);
+    const total = knownSum(pend,m=>m.est_cost);
     fill(box, 
       h('div', { class: 'sech' }, h('h3', null, t('materials_h')),
         canAdd ? h('button', { class: 'btn sm', type: 'button', onclick: () => materialEditor(null, p.id, () => materialsPane(box, p, names, canAdd)) }, ico('plus', 16), t('add_material')) : null),
-      h('div', { class: 'stats' }, h('div', { class: 'stat ' + (pend.length ? 'warn' : 'ok') }, h('span', null, t('to_buy')), h('b', null, pend.length), total ? h('small', null, money(total)) : null),
+      h('div', { class: 'stats' }, h('div', { class: 'stat ' + (pend.length ? 'warn' : 'ok') }, h('span', null, t('to_buy')), h('b', null, pend.length), pend.length ? h('small',null,'Estimado · '+verifiedMoney(total)) : null),
         h('div', { class: 'stat' }, h('span', null, t('bought_label')), h('b', null, done.length))),
       pend.length ? h('div', { class: 'cklist' }, pend.map(row)) : empty(t('no_materials')),
       done.length ? h('h3', { class: 'sub' }, t('bought_label')) : null,
@@ -1016,9 +1006,9 @@
     /* Plata: solo sumo lo que tiene allowance cargado. Sin eso no invento totales. */
     const withAll = list.filter((x) => x.allowance != null);
     const allTotal = withAll.reduce((a, x) => a + Number(x.allowance), 0);
-    const actTotal = withAll.reduce((a, x) => a + Number(x.actual_cost != null ? x.actual_cost : x.allowance), 0);
+    const actTotal = knownSum(withAll,x=>x.actual_cost);
     const diff = Math.round((actTotal - allTotal) * 100) / 100;
-    const diffTxt = diff > 0 ? t('sel_over', { m: money(diff) })
+    const diffTxt = actTotal===null?'Faltan precios reales':diff > 0 ? t('sel_over', { m: money(diff) })
       : diff < 0 ? t('sel_under', { m: money(-diff) }) : t('sel_oncost');
 
     const row = (x) => {
@@ -1048,7 +1038,7 @@
         h('div', { class: 'stat ' + (pend.length ? 'warn' : 'ok') }, h('span', null, t('sel_pending')), h('b', null, pend.length)),
         withAll.length ? h('div', { class: 'stat' }, h('span', null, t('sel_budget')), h('b', null, money(allTotal))) : null,
         withAll.length ? h('div', { class: 'stat ' + (diff > 0 ? 'bad' : diff < 0 ? 'ok' : '') },
-          h('span', null, t('sel_picked')), h('b', null, money(actTotal)), h('small', null, diffTxt)) : null),
+          h('span', null, t('sel_picked')), h('b', null, verifiedMoney(actTotal)), h('small', null, diffTxt)) : null),
       withAll.length ? null : h('p', { class: 'selnote' }, h('b', null, t('sel_no_allow')), ' ', t('sel_no_allow_sub')),
       sorted.length ? h('div', { class: 'cklist' }, sorted.map(row)) : empty(t('sel_empty'), t('sel_empty_sub')));
   }
@@ -1262,8 +1252,8 @@
           h('div', { class: 'bh' }, h('b', null, who), h('time', null, fTime(m.created_at))));
         if (m.kind === 'receipt') {
           bub.append(h('div', { class: 'rcard' },
-            m.file_path && urls[m.file_path] ? h('button', { class: 'thumb', type: 'button', 'aria-label': t('view_receipt'), onclick: () => lightbox(urls[m.file_path], (m.vendor || t('receipt')) + ' · ' + money(m.amount)) }, h('img', { src: safeUrl(urls[m.file_path]), alt: t('receipt'), loading: 'lazy' })) : h('div', { class: 'thumb ph' }, ico('receipt', 26)),
-            h('div', { class: 'rinfo' }, h('span', { class: 'rl' }, t('receipt')), h('b', { class: 'amt' }, money(m.amount)), m.vendor ? h('span', null, m.vendor) : null)));
+            m.file_path && urls[m.file_path] ? h('button', { class: 'thumb', type: 'button', 'aria-label': t('view_receipt'), onclick: () => lightbox(urls[m.file_path], (m.vendor || t('receipt')) + ' · ' + verifiedMoney(m.amount)) }, h('img', { src: safeUrl(urls[m.file_path]), alt: t('receipt'), loading: 'lazy' })) : h('div', { class: 'thumb ph' }, ico('receipt', 26)),
+            h('div', { class: 'rinfo' }, h('span', { class: 'rl' }, t('receipt')), h('b', { class: 'amt' }, verifiedMoney(m.amount)), m.vendor ? h('span', null, m.vendor) : null)));
           if (m.body) bub.append(h('p', null, m.body));
         } else {
           if (m.file_path && urls[m.file_path]) bub.append(h('button', { class: 'thumb big', type: 'button', onclick: () => lightbox(urls[m.file_path], who), 'aria-label': t('view_photo') }, h('img', { src: safeUrl(urls[m.file_path]), alt: t('photo'), loading: 'lazy' })));
@@ -1301,15 +1291,15 @@
     try { all = API.live ? await API.receipts(pid) : (await API.messages(pid)).filter(m => m.kind === 'receipt').reverse(); }
     catch (e) { console.warn(e); fill(box, empty(t('err_generic'), errText(e))); return; }
     const urls = await resolveUrls(all.map((m) => m.file_path));
-    const total = all.reduce((s, m) => s + Number(m.amount || 0), 0);
-    fill(box, h('div', { class: 'stat' }, h('span', null, t('total_receipts')), h('b', null, money(total)), h('small', null, t('n_receipts', { n: all.length }))),
+    const total=knownSum(all,m=>m.amount);
+    fill(box, h('div', { class: 'stat' }, h('span', null, 'Soportes · Total documental'), h('b', null, verifiedMoney(total)), h('small', null, t('n_receipts', { n: all.length }))),
       isStaff() ? h('div', { class: 'row end' }, h('button', { class: 'btn ghost sm', type: 'button', onclick: () => exportReceipts(all, names, { [pid]: { name: pid } }, 'recibos-' + pid) }, ico('down', 16), 'CSV')) : null,
       all.length ? receiptGrid(all, urls, names) : empty(t('no_receipts')));
   }
   function receiptGrid(list, urls, names, projects) {
     return h('div', { class: 'rgrid' }, list.map((m) => h('div', { class: 'card rit' },
-      m.file_path && urls[m.file_path] ? h('button', { class: 'thumb', type: 'button', onclick: () => lightbox(urls[m.file_path], (m.vendor || t('receipt')) + ' · ' + money(m.amount)), 'aria-label': t('view_receipt') }, h('img', { src: safeUrl(urls[m.file_path]), alt: t('receipt'), loading: 'lazy' })) : h('div', { class: 'thumb ph' }, ico('receipt', 24)),
-      h('div', { class: 'rinfo' }, h('b', { class: 'amt' }, money(m.amount)), h('span', null, m.vendor || '—'), projects && projects[m.project_id] ? h('span', { class: 'mut' }, projects[m.project_id].name) : null,
+      m.file_path && urls[m.file_path] ? h('button', { class: 'thumb', type: 'button', onclick: () => lightbox(urls[m.file_path], (m.vendor || t('receipt')) + ' · ' + verifiedMoney(m.amount)), 'aria-label': t('view_receipt') }, h('img', { src: safeUrl(urls[m.file_path]), alt: t('receipt'), loading: 'lazy' })) : h('div', { class: 'thumb ph' }, ico('receipt', 24)),
+      h('div', { class: 'rinfo' }, h('b', { class: 'amt' }, verifiedMoney(m.amount)), h('span', null, m.vendor || '—'), projects && projects[m.project_id] ? h('span', { class: 'mut' }, projects[m.project_id].name) : null,
         h('small', { class: 'mut' }, (names[m.author_id] || 'Proven') + ' · ' + fDT(m.created_at)), m.body ? h('small', null, m.body) : null))));
   }
   function exportReceipts(list, names, projects, file) {
@@ -1481,15 +1471,20 @@
     let list = all.filter((m) => +new Date(m.created_at) >= +a && +new Date(m.created_at) < +b);
     if (st.project) list = list.filter((m) => m.project_id === st.project);
     const urls = await resolveUrls(list.map((m) => m.file_path));
-    const total = list.reduce((s, m) => s + Number(m.amount || 0), 0);
-    const byP = {}; list.forEach((m) => { byP[m.project_id] = (byP[m.project_id] || 0) + Number(m.amount || 0); });
+    const total=knownSum(list,m=>m.amount);
+    const groups=new Map();
+    for(const m of list) {
+      if(!groups.has(m.project_id))groups.set(m.project_id,[]);
+      groups.get(m.project_id).push(m);
+    }
+    const byP = Object.fromEntries(Array.from(groups,([id,items])=>[id,knownSum(items,m=>m.amount)]));
     const psel = h('select', { 'aria-label': t('project'), onchange: (e) => { st.project = e.target.value; refresh(); } }, h('option', { value: '' }, t('all_projects')), projects.map((p) => h('option', { value: p.id }, p.name))); psel.value = st.project;
     fill(main, secH(t('tab_receipts')),
       h('div', { class: 'tsbar' }, h('div', { class: 'nav2' }, h('button', { class: 'ib', type: 'button', 'aria-label': t('prev'), onclick: () => { st.anchor = new Date(a.getFullYear(), a.getMonth() - 1, 1); refresh(); } }, ico('back', 18)), h('b', null, fDate(a, { month: 'long', year: 'numeric' })),
         h('button', { class: 'ib flip', type: 'button', 'aria-label': t('next'), onclick: () => { st.anchor = new Date(a.getFullYear(), a.getMonth() + 1, 1); refresh(); } }, ico('back', 18))), psel,
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => exportReceipts(list, names, pm, 'recibos-' + dkey(a).slice(0, 7)) }, ico('down', 16), 'CSV')),
-      h('div', { class: 'stats' }, h('div', { class: 'stat' }, h('span', null, t('total_receipts')), h('b', null, money(total)), h('small', null, t('n_receipts', { n: list.length }))),
-        Object.keys(byP).sort((x, y) => byP[y] - byP[x]).map((k) => h('div', { class: 'stat' }, h('span', null, pm[k] ? pm[k].name : '—'), h('b', null, money(byP[k]))))),
+      h('div', { class: 'stats' }, h('div', { class: 'stat' }, h('span', null, 'Soportes · Total documental'), h('b', null, verifiedMoney(total)), h('small', null, t('n_receipts', { n: list.length }))),
+        Object.keys(byP).sort((x, y) => byP[y] - byP[x]).map((k) => h('div', { class: 'stat' }, h('span', null, pm[k] ? pm[k].name : '—'), h('b', null, verifiedMoney(byP[k]))))),
       list.length ? receiptGrid(list, urls, names, pm) : empty(t('no_receipts')));
   }
 
@@ -1590,10 +1585,11 @@
 
   /* ============================ PAGOS ============================ */
   async function viewPay(main) {
-    const pays = await API.payments();
+    const records=await API.payments();
+    const pays=isAdmin()?records:records.filter(p=>p.worker_id===S.me.id);
     if (!isAdmin()) {
-      const y = new Date().getFullYear(); const ytd = pays.filter((p) => new Date(p.paid_on + 'T12:00:00').getFullYear() === y).reduce((s, p) => s + Number(p.amount), 0);
-      fill(main, secH(t('tab_pay')), h('div', { class: 'stat' }, h('span', null, t('paid_ytd', { y })), h('b', null, money(ytd))),
+      const y=nyDay().slice(0,4); const ytd=knownSum(pays.filter(p=>p.worker_id===S.me.id&&p.paid_on?.startsWith(y+'-')&&p.paid_on<=nyDay()),p=>p.amount);
+      fill(main, secH(t('tab_pay')), h('div', { class: 'stat' }, h('span', null, t('paid_ytd', { y })), h('b', null, verifiedMoney(ytd)),h('small',null,'Solo pagos registrados en payments. No incluye desembolsos por jornada ajenos a este registro.')),
         pays.length ? h('div', { class: 'list' }, pays.map((p) => h('div', { class: 'card lrow' }, h('div', null, h('b', null, money(p.amount)), h('small', null, [fDate(p.paid_on + 'T12:00:00', { month: 'short', day: 'numeric', year: 'numeric' }), p.method, p.memo].filter(Boolean).join(' · ')))))) : empty(t('no_pay')));
       return;
     }
@@ -1601,7 +1597,7 @@
     const sel = h('select', { required: true }, people.map((p) => h('option', { value: p.id }, p.full_name))); const amt = h('input', { type: 'number', step: '0.01', min: '0', required: true, inputmode: 'decimal' });
     const date = h('input', { type: 'date', required: true, value: dkey(new Date()) }); const meth = h('select', null, ['Zelle', 'Cash', 'Check', 'ACH', 'Other'].map((x) => h('option', { value: x }, x))); const memo = h('input', { placeholder: t('pay_memo_ph') });
     const go = h('button', { class: 'btn', type: 'submit' }, t('record_payment'));
-    fill(main, secH(t('tab_pay')), h('form', { class: 'card frm payform', onsubmit: (e) => { e.preventDefault(); run(go, async () => { await API.savePayment({ worker_id: sel.value, amount: Number(amt.value), paid_on: date.value, method: meth.value, memo: memo.value.trim() }); toast(t('saved')); refresh(); }); } },
+    fill(main, secH(t('tab_pay')), integrityOverview(await API.projects()), h('p',{class:'mut'},'Historial de pagos heredados sin asignación de obra. Antes de registrar revisa los desembolsos en Nómina.'), h('form', { class: 'card frm payform', onsubmit: (e) => { e.preventDefault(); run(go, async () => { await API.savePayment({ worker_id: sel.value, amount: Number(amt.value), paid_on: date.value, method: meth.value, memo: memo.value.trim() }); toast(t('saved')); refresh(); }); } },
       h('div', { class: 'two' }, field(t('person'), sel), field(t('amount') + ' ($)', amt)), h('div', { class: 'two' }, field(t('date'), date), field(t('method'), meth)), field(t('notes'), memo), go),
       pays.length ? h('div', { class: 'list' }, pays.map((p) => h('div', { class: 'card lrow' }, h('div', null, h('b', null, (nm[p.worker_id] || '—') + ' · ' + money(p.amount)), h('small', null, [fDate(p.paid_on + 'T12:00:00', { month: 'short', day: 'numeric', year: 'numeric' }), p.method, p.memo].filter(Boolean).join(' · '))),
         h('button', { class: 'ib', type: 'button', 'aria-label': t('delete'), onclick: async () => { if (await askConfirm(t('del_pay_q'))) { await API.deletePayment(p.id); refresh(); } } }, ico('x', 16))))) : empty(t('no_pay_admin')));
@@ -1700,7 +1696,7 @@
           .catch((e) => { toast(errText(e), true); refresh(); }), t('active') + ' ' + (c.full_name || c.email))),
       h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => clientNameEditor(c, refresh) }, ico('edit', 15))));
 
-    fill(main, secH(t('tab_cmd')), stats,
+    fill(main, secH(t('tab_cmd')), stats,integrityOverview(projs),
       h('h3', { class: 'sub' }, t('requests'), ' ', chip(String(pending.length), pending.length ? 'warn' : 'mut')), reqBox,
       h('h3', { class: 'sub' }, t('access_matrix'), ' ',
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => offlinePersonEditor(refresh) }, ico('plus', 16), t('add_offline'))),

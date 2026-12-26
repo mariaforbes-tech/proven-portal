@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Bitácora diaria · Proven</title>
 <style>body{font:15px/1.5 system-ui,sans-serif;background:#f5f6f8;color:#142341;margin:0}header{background:#0d1b3e;color:white;padding:20px}main{max-width:1000px;margin:auto;padding:20px}a{color:#b18b2f}.card{background:white;border:1px solid #ddd;border-radius:12px;padding:16px;margin:12px 0}small{color:#5b6470}.date{font-weight:800;color:#0d1b3e}button{background:#0d1b3e;color:white;padding:10px 16px;border:0;border-radius:8px}textarea,input,select{width:100%;box-sizing:border-box;padding:9px;margin:4px 0 12px;border:1px solid #bbc1cc;border-radius:7px;font:inherit}label{font-weight:600}.warn{color:#9c3628}#form{display:none}ul{padding-left:20px}li{margin:3px 0}</style></head><body>
-<header><strong>PROVEN SOLUTIONS · Bitácora diaria</strong></header><main><p><a href="./">← Portal del equipo</a></p><p id="status">Comprobando sesión…</p><section id="form"><h2>Registrar / actualizar día</h2><label>Proyecto<select id="project"></select></label><label>Fecha<input id="date" type="date"></label><label>Trabajo realizado<textarea id="activity" rows="2"></textarea></label><label>Personas o cuadrillas (una por línea)<textarea id="crew" rows="4"></textarea></label><label>Notas<textarea id="notes" rows="2"></textarea></label><button id="save">Guardar bitácora</button><p id="message"></p></section><h2>Historial por fecha</h2><div id="logs"></div></main>
+<header><strong>PROVEN SOLUTIONS · Bitácora diaria</strong></header><main><p><a href="./">← Portal del equipo</a></p><p id="status">Comprobando sesión…</p><section id="form"><h2>Registrar / actualizar día</h2><label>Proyecto<select id="project"></select></label><label>Fecha<input id="date" type="date"></label><label>Trabajo realizado<textarea id="activity" rows="2"></textarea></label><label>Personas o cuadrillas (una por línea)<textarea id="crew" rows="4"></textarea></label><label>Notas<textarea id="notes" rows="2"></textarea></label><button id="save">Guardar bitácora</button><button id="cancel" hidden>Cancelar edición</button><p role="status" id="message"></p></section><h2>Historial por fecha</h2><div id="logs"></div></main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script><script src="config.js"></script>
 <script>
 (async function(){
@@ -9,16 +9,96 @@ const cfg=window.PORTAL_CONFIG;const sb=window.supabase.createClient(cfg.SUPABAS
 const $=id=>document.getElementById(id);const status=$('status');
 const {data:{user},error:ue}=await sb.auth.getUser();
 if(ue||!user){status.innerHTML='Inicia sesión primero en <a href="./">el portal</a> y vuelve aquí.';return;}
-const {data:profile,error:pe}=await sb.from('profiles').select('is_admin,is_office,is_finance').eq('id',user.id).single();
-if(pe||!profile||( !profile.is_admin&&!profile.is_office&&!profile.is_finance)){status.textContent='Acceso restringido al personal administrativo.';return;}
-const {data:projects,error:prErr}=await sb.from('projects').select('id,name').order('name');
-if(prErr){status.textContent='No se pudieron leer los proyectos: '+prErr.message;return;}
-for(const p of projects){const opt=document.createElement('option');opt.value=p.id;opt.textContent=p.name;$('project').appendChild(opt);}
-$('form').style.display='block';status.textContent='Sesión verificada · Bitácora operativa (sin datos financieros).';
-function node(tag,txt,cls){const el=document.createElement(tag);if(txt!==undefined)el.textContent=txt;if(cls)el.className=cls;return el;}
-let records=[];
-async function load(){const {data,error}=await sb.from('project_daily_log').select('id,project_id,work_date,activity,crew,notes,status').order('work_date',{ascending:false});if(error){$('logs').textContent='No se pudo cargar: '+error.message;return;}records=data||[];$('logs').replaceChildren();for(const r of records){const c=node('article',undefined,'card');c.append(node('div',r.work_date,'date'),node('strong',(projects.find(p=>p.id===r.project_id)||{}).name||'Proyecto'),node('p',r.activity));const ul=node('ul');for(const name of (Array.isArray(r.crew)?r.crew:[]))ul.appendChild(node('li',name));c.appendChild(ul);if(r.notes)c.appendChild(node('small',r.notes));const b=node('button','Editar');b.style.marginLeft='12px';b.addEventListener('click',()=>{ $('project').value=r.project_id;$('date').value=r.work_date;$('activity').value=r.activity;$('crew').value=(r.crew||[]).join('\n');$('notes').value=r.notes||'';window.scrollTo(0,0);});c.appendChild(b);$('logs').appendChild(c);}if(!records.length)$('logs').textContent='Sin registros.';}
-$('save').addEventListener('click',async()=>{const project_id=$('project').value,work_date=$('date').value,activity=$('activity').value.trim(),crew=$('crew').value.split('\n').map(s=>s.trim()).filter(Boolean),notes=$('notes').value.trim();if(!project_id||!work_date||!activity||!crew.length){$('message').textContent='Completa proyecto, fecha, actividad y personal.';return;}const existing=records.find(r=>r.project_id===project_id&&r.work_date===work_date);const payload={project_id,work_date,activity,crew,notes};const {error}=existing?await sb.from('project_daily_log').update(payload).eq('id',existing.id):await sb.from('project_daily_log').insert(payload);$('message').textContent=error?'Error: '+error.message:'Guardado correctamente.';if(!error)await load();});
-await load();
-})().catch(e=>{document.getElementById('status').textContent='Error: '+e.message;});
+const {data:profile,error:pe}=await sb.from('profiles').select('status,is_admin,is_office,is_finance').eq('id',user.id).single();
+if(pe||!profile||profile.status!=='approved'||( !profile.is_admin&&!profile.is_office&&!profile.is_finance)){status.textContent='Acceso restringido al personal administrativo.';return;}
+async function allRows(make) {
+  const rows=[],seen=new Set();
+  let total;
+  do {
+    const {data,count,error}=await make().range(rows.length,rows.length+249);
+    if(total===undefined)total=count;
+    if(error||!Array.isArray(data)||!Number.isSafeInteger(count)||count!==total||rows.length+data.length>count||(!data.length&&rows.length<count))throw new Error('Consulta incompleta. Actualiza la página.');
+    for(const x of data){if(!x.id||seen.has(x.id))throw new Error('Cambió la consulta. Actualiza la página.');seen.add(x.id);rows.push(x);}
+  }while(rows.length<total);
+  return rows;
+}
+const nyToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'}).format(new Date());
+const projects=await allRows(()=>sb.from('projects').select('id,name,status',{count:'exact'}).order('name').order('id'));
+const active=projects.filter(p=>p.status==='active');
+const noProject=projects.length?'No hay obras activas disponibles. Las obras pausadas o terminadas no admiten nuevos registros.':'No hay obras visibles para tu cuenta. Solicita a Juliana que verifique la asignación.';
+
+const msg=t=>$('message').textContent=t;
+const key=r=>r.project_id+'|'+r.work_date;
+let records=[],editing=null,busy=false;
+const date=$('date'),project=$('project'),save=$('save');
+project.add(new Option('Selecciona una obra activa',''));
+for(const p of active)project.add(new Option(p.name,p.id));
+function reset(){
+  editing=null;project.disabled=date.disabled=false;project.value=active.length===1?active[0].id:'';
+  date.max=date.value=nyToday();$('cancel').hidden=true;save.textContent='Guardar bitácora';
+  for(const k of ['activity','crew','notes'])$(k).value='';
+}
+$('cancel').onclick=()=>{if(!busy){reset();msg('Edición cancelada.');}};
+function edit(r){
+  if(busy)return;
+  editing=r;project.value=r.project_id;date.value=r.work_date;project.disabled=date.disabled=true;
+  $('activity').value=r.activity||'';$('crew').value=Array.isArray(r.crew)?r.crew.join('\n'):'';$('notes').value=r.notes||'';
+  $('cancel').hidden=false;save.textContent='Guardar cambios';msg('Editando el registro seleccionado.');window.scrollTo(0,0);
+}
+function node(tag,text,cls){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=text;return n;}
+function display(i=0){
+  const logs=$('logs');logs.replaceChildren();
+  if(!records.length){logs.textContent='Sin registros visibles.';return;}
+  for(const r of records.slice(i*25,i*25+25)){
+    const c=node('article','','card'),p=projects.find(p=>p.id===r.project_id);
+    c.append(node('div',r.work_date,'date'),node('strong',p?.name||'Proyecto'),node('p',r.activity||''));
+    const ul=node('ul','');for(const name of Array.isArray(r.crew)?r.crew:[])ul.append(node('li',name));
+    c.append(ul);if(r.notes)c.append(node('small',r.notes));
+    if(p?.status==='active'){
+      const b=node('button','Editar');b.onclick=()=>edit(r);c.append(b);
+    }
+    logs.append(c);
+  }
+  for(const [direction,title] of [[-1,'Anterior'],[1,'Siguiente']]){
+    const b=node('button',title);b.disabled=direction<0?!i:(i+1)*25>=records.length;
+    b.onclick=()=>display(i+direction);logs.append(b);
+  }
+}
+async function load(){
+  records=await allRows(()=>sb.from('project_daily_log').select('id,project_id,work_date,activity,crew,notes,status,updated_at',{count:'exact'}).order('work_date',{ascending:false}).order('id'));
+  display();
+}
+save.onclick=async()=>{
+  if(busy)return;
+  const project_id=project.value,work_date=date.value,activity=$('activity').value.trim(),notes=$('notes').value.trim();
+  const crew=$('crew').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const payload={project_id,work_date,activity,crew,notes};
+  if(!active.some(p=>p.id===project_id)||!work_date||work_date>nyToday()||!activity||!crew.length)return msg('Completa la obra activa, fecha hasta hoy en Nueva York, actividad y personal.');
+  if(editing && key(editing)!==key(payload))return msg('La fecha y la obra del registro no se pueden cambiar.');
+  if(!editing && records.some(r=>key(r)===key(payload)))return msg('Ese día ya existe. Abre Editar en el historial para actualizarlo.');
+  busy=save.disabled=true;
+  const fields=[project,date,$('activity'),$('notes'),$('crew')];fields.forEach(x=>x.disabled=true);
+  try{
+    const check=await sb.from('projects').select('id').eq('id',project_id).eq('status','active').maybeSingle();
+    if(check.error||!check.data)return msg('No se pudo confirmar una obra activa. Actualiza la página.');
+    const table=sb.from('project_daily_log');
+    let query;
+    if(editing){
+      query=table.update({activity,crew,notes}).eq('id',editing.id).eq('project_id',project_id).eq('work_date',work_date);
+      query=editing.updated_at==null?query.is('updated_at',null):query.eq('updated_at',editing.updated_at);
+    }else query=table.insert(payload);
+    const {data,error}=await query.select('id').maybeSingle();
+    if(error||!data){
+      msg(error?.code==='23505'?'Ya existe el día. Utiliza Editar.':'Registro cambiado o sin permiso. Revisa el historial antes de reintentar.');
+      await load();return;
+    }
+    reset();msg('Guardado correctamente.');
+    try{await load();}catch{msg('Guardado. Actualiza la página para ver el historial.');}
+  }catch{msg('No se pudo verificar el resultado. Actualiza antes de reintentar.');}
+  finally{busy=save.disabled=false;fields.forEach(x=>x.disabled=!!editing&&(x===project||x===date));}
+};
+reset();await load();
+if(active.length)$('form').style.display='block';
+status.textContent=active.length?'Bitácora operativa · Fecha de Nueva York':noProject;
+})().catch(()=>{document.getElementById('status').textContent='No se pudo verificar la sesión o cargar todos los registros.';});
 </script></body></html>

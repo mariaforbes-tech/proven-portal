@@ -139,25 +139,46 @@
      Si el reloj está apagado para esta persona, se le dice, no se le prende. */
   var puedeReloj = !!(yo.perms && yo.perms.clock);
 
-  var prj = await sb.from('projects').select('id,name,status').order('name');
-  if (prj.error) { alto('No se pudieron leer las obras: ' + prj.error.message); return; }
-  var obras = (prj.data || []).filter(function (p) { return p.status !== 'done'; });
-  if (!obras.length) { alto('No tienes obras asignadas. Avísale a Juliana para que te agregue.'); return; }
+async function allRows(make) {
+  const rows=[],seen=new Set();
+  let total;
+  do {
+    const {data,count,error}=await make().range(rows.length,rows.length+249);
+    if(total===undefined)total=count;
+    if(error||!Array.isArray(data)||!Number.isSafeInteger(count)||count!==total||rows.length+data.length>count||(!data.length&&rows.length<count))throw new Error('Consulta incompleta. Actualiza la página.');
+    for(const x of data){if(!x.id||seen.has(x.id))throw new Error('Cambió la consulta. Actualiza la página.');seen.add(x.id);rows.push(x);}
+  }while(rows.length<total);
+  return rows;
+}
+const nyToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'}).format(new Date());
+const projects=await allRows(()=>sb.from('projects').select('id,name,status',{count:'exact'}).order('name').order('id'));
+const active=projects.filter(p=>p.status==='active');
+const noProject=projects.length?'No hay obras activas disponibles. Las obras pausadas o terminadas no admiten nuevos registros.':'No hay obras visibles para tu cuenta. Solicita a Juliana que verifique la asignación.';
 
+  const obras=active;
+  if (!obras.length) {
+    alto(noProject);
+    const open=await sb.from('time_entries').select('id').eq('worker_id',yo.id).is('clock_out',null).maybeSingle();
+    if(!open.data||!puedeReloj)return;
+    ['obra-c','obra-r'].forEach(id=>$(id).closest('section').hidden=true);
+  }
+  function choose(s){
+    if(obras.length!==1)s.add(new Option('Selecciona una obra activa',''));
+  }
   $('quien').textContent = yo.full_name;
   ['obra', 'obra-c', 'obra-r'].forEach(function (id) {
-    var s = $(id);
+    var s = $(id);choose(s);
     obras.forEach(function (p) {
       var o = document.createElement('option'); o.value = p.id; o.textContent = p.name; s.appendChild(o);
     });
   });
-  gate.hidden = true; $('app').hidden = false;
+  gate.hidden = !!obras.length; $('app').hidden = false;
 
   function aviso(id, txt, mal) {
     var el = $(id); el.textContent = txt; el.className = 'msg ' + (mal ? 'bad' : 'ok');
   }
   function hora(iso) {
-    try { return new Date(iso).toLocaleTimeString('es-US', { hour: 'numeric', minute: '2-digit' }); }
+    try { return new Date(iso).toLocaleTimeString('es-US', { hour: 'numeric', minute: '2-digit', timeZone:'America/New_York',month:'short',day:'numeric' }); }
     catch (e) { return ''; }
   }
   function nombreObra(id) {
@@ -180,17 +201,18 @@
     if (r.error) { aviso('m-reloj', 'No se pudo leer el reloj: ' + r.error.message, true); return; }
     abierta = r.data || null;
     if (abierta) {
-      $('estado').innerHTML = '<span>Estás en</span> <b>' + nombreObra(abierta.project_id) +
-        '</b> <span>desde las ' + hora(abierta.clock_in) + '</span>';
+      $('estado').textContent='Estás en '+nombreObra(abierta.project_id)+' desde '+hora(abierta.clock_in)+' (Nueva York)';
       $('entrar').hidden = true; $('btn-salir').hidden = false;
-      ['obra-c', 'obra-r'].forEach(function (id) { $(id).value = abierta.project_id; });
+      if(obras.some(p=>p.id===abierta.project_id)) ['obra-c', 'obra-r'].forEach(function (id) { $(id).value = abierta.project_id; });
     } else {
       $('estado').innerHTML = '<span>Todavía no has marcado entrada hoy.</span>';
-      $('entrar').hidden = false; $('btn-salir').hidden = true;
+      $('entrar').hidden = !obras.length; $('btn-salir').hidden = true;
     }
   }
 
   $('btn-entrar').addEventListener('click', async function () {
+    if(this.disabled)return;
+    if(!obras.some(p=>p.id===$('obra').value))return aviso('m-reloj','Selecciona una obra activa.',true);
     var b = this; ocupado(b, true);
     var r = await sb.rpc('clock_in', { p_project: $('obra').value });
     ocupado(b, false, 'Marcar entrada');
@@ -210,6 +232,8 @@
 
   /* ---- 2. reportar un cambio (feed de la obra) ---- */
   $('btn-cambio').addEventListener('click', async function () {
+    if(this.disabled)return;
+    if(!obras.some(p=>p.id===$('obra-c').value))return aviso('m-cambio','Selecciona una obra activa.',true);
     var texto = $('cambio').value.trim();
     if (!texto) { aviso('m-cambio', 'Escribe qué cambió.', true); return; }
     var b = this; ocupado(b, true);
@@ -251,6 +275,8 @@
   function nombreSeguro(n) { return String(n).replace(/[^a-zA-Z0-9.\-_]/g, '_').slice(-60); }
 
   $('btn-recibo').addEventListener('click', async function () {
+    if(this.disabled)return;
+    if(!obras.some(p=>p.id===$('obra-r').value))return aviso('m-recibo','Selecciona una obra activa.',true);
     var f = ($('foto').files || [])[0];
     if (!f) { aviso('m-recibo', 'Tómale la foto al recibo primero.', true); return; }
     var monto = $('monto').value === '' ? null : Number($('monto').value);
@@ -292,13 +318,15 @@
   }
 
   async function prepararVoz() {
+    if(!obras.length)return;
+    choose($('obra-v'));
     var hay = await sb.from('voice_notes').select('id').limit(1);
     if (hay.error) return;                       // sin migración, no hay tarjeta
     if (!navigator.mediaDevices || !tipoSoportado()) return;  // navegador sin micrófono
     obras.forEach(function (p) {
       var o = document.createElement('option'); o.value = p.id; o.textContent = p.name; $('obra-v').appendChild(o);
     });
-    if (abierta) $('obra-v').value = abierta.project_id;
+    if (abierta && obras.some(p=>p.id===abierta.project_id)) $('obra-v').value = abierta.project_id;
     $('privado').textContent = 'Solo la escucha la persona que recibe las notas. ' +
       'No la oyen tus compañeros de obra, ni el cliente, ni la oficina.';
     $('card-voz').hidden = false;
@@ -355,8 +383,11 @@
   });
 
   $('btn-enviar-voz').addEventListener('click', async function () {
+    if(this.disabled)return;
+    if(!obras.some(p=>p.id===$('obra-v').value))return aviso('m-voz','Selecciona una obra activa.',true);
     if (!ficha) { aviso('m-voz', 'Graba una nota primero.', true); return; }
     var b = this; ocupado(b, true);
+    const voiceProject=$('obra-v').value;
     var ruta = yo.id + '/' + ficha.token + '.' + ficha.ext;
     var ultimo = '';
     for (var intento = 1; intento <= 3; intento++) {
@@ -367,7 +398,7 @@
           .upload(ruta, ficha.blob, { contentType: ficha.tipo, upsert: true });
         if (up.error) throw up.error;
         var ins = await sb.from('voice_notes').insert({
-          project_id: $('obra-v').value, author_id: yo.id, file_path: ruta,
+          project_id: voiceProject, author_id: yo.id, file_path: ruta,
           seconds: ficha.seg, note: $('voz-nota').value.trim(), client_token: ficha.token
         });
         /* 23505 = ya existe esa ficha. Quiere decir que el envío anterior

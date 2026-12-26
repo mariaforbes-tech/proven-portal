@@ -1,0 +1,32 @@
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+const app=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
+const block=app.slice(app.indexOf('  const hasValue='),app.indexOf('  function pointAdminPane'));
+let allowed=true;
+const h=(tag,attrs,...data)=>data.flat(Infinity).join(' ');
+const f=vm.runInNewContext('(()=>{'+block+'return {verifiedPct,verifiedMoney,projectIntegrity,integrityMetrics,knownSum,progressLabel,integrityOverview}})()',{
+  h,money:n=>'$'+n,isFinance:()=>allowed,todoItems:x=>x
+});
+const row={id:'d',task_count:5,task_done:1,task_pct:20,physical_pct:null,margin:0.31,ready:false,issues:['Revisar','Decisión verificada'],outstanding:null,raw_outstanding:900,profit:302};
+const p={id:'d',integrity:row};
+assert.equal(f.knownSum([],x=>x),null);
+assert.equal(f.knownSum([1,null],x=>x),null);
+assert.equal(f.knownSum([0.1,0.2],x=>x),0.3);
+assert.equal(f.verifiedMoney(0),'$0');assert.equal(f.verifiedMoney(null),'Sin verificar');
+assert.equal(f.projectIntegrity({id:'x',integrity:row}),null);
+assert.equal(f.verifiedPct(101),'Sin verificar');
+const view=f.integrityMetrics(f.projectIntegrity(p));
+assert(!view.includes('31.00 %')&&!view.includes('$302'));
+assert(view.includes('Decisión verificada')&&view.includes('Revisar')&&view.includes('$900'));
+assert(f.progressLabel(row).includes('Avance físico · Sin verificar'));
+row.ready=true;
+assert(f.integrityMetrics(row).includes('31.00 %'));
+allowed=false;
+assert.equal(f.projectIntegrity(p),null);
+assert.equal(f.integrityOverview([p]),null);
+assert.equal(f.integrityMetrics(row),null);
+assert(f.progressLabel(null,[{status:'done'},{}]).includes('1 / 2'));
+assert(!app.includes('scopeStats('));
+assert(!app.includes('x.actual_cost : x.allowance'));
+console.log('OK PSIntegrity UI: access isolation, missing metrics, true zero, margin gate, operational fallback, source and decision visibility.');

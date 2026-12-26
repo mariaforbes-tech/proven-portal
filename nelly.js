@@ -322,7 +322,7 @@
     /* Sin contrato, este cuadro imprimiría "Original Contract Amount $0.00"
        y un saldo calculado sobre ese cero. Al cliente le parece un error, y
        con razón: no hay cuenta de contrato que resumir. */
-    if (!bajoEstimado) {
+    if (!bajoEstimado && v.sum.balance_after!=null) {
       /* Cinco renglones y el total: si no se reserva el alto de la tabla,
          el título se queda solo al pie de una página y los números salen
          en la siguiente. */
@@ -485,6 +485,7 @@
         ? { k: o.k, t: o.t, sub: 'Change Order # ' + v.co_number } : { k: o.k, t: o.t };
     }), v.applied_to);
 
+    if(v.sum.balance!=null){
     s.section(5, 'ACCOUNT STATUS AFTER THIS PAYMENT');
     s.table([{ t: '', w: CW - 120 }, { t: '', w: 120, a: 'r' }],
       [['Original Contract Amount', m(v.sum.contract)],
@@ -492,7 +493,8 @@
        ['Total Paid to Date (including this payment)', m(v.sum.paid)]],
       [['REMAINING BALANCE', m(v.sum.balance)]]);
 
-    s.section(6, 'ISSUED BY');
+    }
+    s.section(v.sum.balance==null?5:6, 'ISSUED BY');
     s.pairs([[['Issued by, printed name', v.issued_by], ['Date Issued', v.issued_on]]]);
 
     s.y += 8;
@@ -1846,7 +1848,8 @@
   }
 
   function coConfirm(main, ctx, pr, sum, tpl, v) {
-    var orig = Number(sum.contract_original) || 0;
+    if (sum.contract_original==null || sum.change_orders==null) { toast('Verifica el contrato y los adicionales antes de calcular el nuevo total.',true); return; }
+    var orig = Number(sum.contract_original);
     var previos = Number(sum.change_orders) || 0;
     var nuevo = Math.round((orig + previos + v.total) * 100) / 100;
     var mitad = Math.round((v.total / 2) * 100) / 100;
@@ -2355,14 +2358,24 @@
     payments: function (pid) {
       return q(sb.from('client_payments').select('*').eq('project_id', pid).order('sort'));
     },
-    summary: function (pid) { return q(sb.rpc('account_summary', { p_project: pid })); },
+    summary: async function (pid) {
+      if (!await q(sb.rpc('ps_fin_allowed'))) {
+        var legacy=await q(sb.rpc('account_summary',{p_project:pid}));
+        return legacy.map(function(row){return {contract_original:row.contract_original,issues:['Referencia histórica. La conciliación requiere acceso de dirección.']};});
+      }
+      var x=await q(sb.from('ps_ops_verified').select('id,original,contract_ok,approved_changes,billed,collected,contract_value,ar_ok,blocked,outstanding,due,issues').eq('id',pid).single());
+      var ok=x.ar_ok && !x.blocked && x.contract_value!=null && x.collected!=null;
+      return [{contract_original:x.original,change_orders:x.contract_ok&&!x.blocked?x.approved_changes:null,
+        invoiced:x.billed,paid:x.collected,balance:ok?Math.round((Number(x.contract_value)-Number(x.collected))*100)/100:null,
+        outstanding:x.outstanding,due:x.due,issues:x.issues}];
+    },
     number: function (kind) { return q(sb.rpc('next_doc_number', { p_kind: kind })); },
     save: function (row) { return q(sb.from('documents').insert(row).select().single()); },
     recent: function () {
       return q(sb.from('documents').select('*').order('created_at', { ascending: false }).limit(12));
     },
-    markPaid: function (id, on) {
-      return q(sb.from('client_payments').update({ paid_on: on }).eq('id', id));
+    markPaid: function (id, on, amount) {
+      return q(sb.from('client_payments').update({ paid_on: on }).eq('id', id).is('paid_on',null).eq('amount',amount).select('id').single());
     },
     estimates: function () {
       return q(sb.from('documents')
@@ -2387,7 +2400,7 @@
     },
     voidDoc: function (id) { return q(sb.from('documents').update({ status: 'void' }).eq('id', id)); },
     leads: function () {
-      return q(sb.from('funnel_leads').select('*').order('updated_at', { ascending: false }).limit(500));
+      return window.API.leads();
     },
     addresses: function () {
       return q(sb.from('client_addresses').select('*').order('client_name').limit(2000));
@@ -2806,11 +2819,12 @@
         ['Change orders aprobados', sum.change_orders],
         ['Facturado a la fecha', sum.invoiced],
         ['Cobrado a la fecha', sum.paid],
-        ['Saldo', sum.balance]
+        ['Remanente contractual, incluye lo no facturado', sum.balance],
+        ['Facturado pendiente', sum.outstanding], ['Exigible a la fecha',sum.due]
       ].map(function (r, i) {
         return h('div', { class: 'lrow slim' + (i === 4 ? ' tot' : '') },
-          h('span', null, r[0]), h('b', null, money(r[1])));
-      })));
+          h('span', null, r[0]), h('b', null, r[1]==null?'Sin verificar':money(r[1])));
+      })), (sum.issues||[]).map(function(msg){return h('small',{class:'hint'},msg);}));
   }
 
   /* ================= INVOICE ================= */
@@ -2988,7 +3002,7 @@
         d.sin_contrato = !Number(sum.contract_original);
         d.sum = {
           contract: sum.contract_original, cos: sum.change_orders, paid: sum.paid,
-          balance_after: Math.round((Number(sum.balance) - 0) * 100) / 100
+          balance_after: sum.balance
         };
         d.reason = v.reason;
         return emit('invoice', pr, d, { payment_id: v.payment_id, due_on: v.due })
@@ -3094,7 +3108,9 @@
     var go = h('button', { class: 'btn', type: 'button' }, 'Revisar antes de generar');
     go.onclick = function () {
       var amt = Number(amount.value) || 0;
-      if (!amt) { toast('Falta el monto recibido.', true); amount.focus(); return; }
+      var target=pays.find(function(x){return x.id===sel.value;});
+      if(sel.value && (!target || target.paid_on || Number(target.amount)!==amt)){toast('El importe no coincide con una cuota abierta. Desvincula la cuota para documentar un abono parcial sin cerrarla.',true);return;}
+      if (!(amt>0 && Number.isFinite(amt))) { toast('Falta el monto recibido.', true); amount.focus(); return; }
       if (!ref.value.trim() && method.value !== 'cash') {
         toast('Falta el número de confirmación. Es lo que prueba el pago.', true);
         ref.focus(); return;
@@ -3144,7 +3160,7 @@
         d.reference = v.reference; d.applied_to = v.applied_to; d.co_number = '';
         d.sum = {
           contract: sum.contract_original, cos: sum.change_orders, paid: paidNow,
-          balance: Math.round((Number(sum.contract_original) + Number(sum.change_orders) - paidNow) * 100) / 100
+          balance: sum.balance==null ? null : Math.round((Number(sum.contract_original) + Number(sum.change_orders) - paidNow) * 100) / 100
         };
         var up = Promise.resolve(null);
         if (v.file) {
@@ -3157,7 +3173,10 @@
           d.proof_path = proof || '';
           return emit('receipt', pr, d, { payment_id: v.payment_id, status: 'paid' });
         }).then(function () {
-          if (v.payment_id) return D.markPaid(v.payment_id, v.received_on).catch(function () {});
+          if (v.payment_id) return D.markPaid(v.payment_id, v.received_on, v.amount).catch(function () {
+            gen.disabled=true; gen.onclick=null;
+            throw new Error('Recibo ya emitido. No lo repitas. Verifica en Payments la cuota y el vínculo del pago.');
+          });
         }).then(function () {
           toast('Receipt emitido. El PDF se descargó.');
           view(main);

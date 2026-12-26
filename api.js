@@ -64,7 +64,7 @@
     const q = async (p) => { const { data, error } = await p; if (error) throw error; return data; };
     const meId = async () => (await sb.auth.getUser()).data.user.id;
     return {
-      live: true,
+      live: true, sb,
       financePages,
       laborExpenses: () => financePages(() => sb.from('expenses')
         .select('id,spent_on,amount,vendor,memo,project_id,category', {count:'exact'})
@@ -107,7 +107,14 @@
       /* proyectos */
       async projects() {
         const r = await financePages(() => sb.from('projects').select('*, project_members(worker_id, role)', { count: 'exact' }).order('created_at', { ascending: false }).order('id'));
-        return r.map((p) => ({ ...p, members: p.project_members || [] }));
+        let controls=new Map();
+        try {
+          if(await q(sb.rpc('ps_fin_allowed'))){
+            const rows=await financePages(()=>sb.from('ps_ops_verified').select('*',{count:'exact'}).order('id'));
+            controls=new Map(rows.map(row=>[row.id,row]));
+          }
+        } catch { /* Fail closed. Field operations remain available. */ }
+        return r.map((p) => ({ ...p, members:p.project_members||[], integrity:controls.get(p.id)||null }));
       },
       async saveProject(p, members) {
         const row = { name: p.name, client: p.client, address: p.address, status: p.status, starts_on: p.starts_on || null,
@@ -124,17 +131,17 @@
       people: (pid) => q(sb.rpc('project_people', { p_project: pid })),
 
       /* scope */
-      scope: (pid) => q(sb.from('scope_items').select('*').eq('project_id', pid).order('sort')),
-      allScope: () => q(sb.from('scope_items').select('project_id, status, weight, cadence, due_on, done_on').limit(5000)),
+      scope: (pid) => financePages(()=>sb.from('scope_items').select('*',{count:'exact'}).eq('project_id', pid).order('sort').order('id')),
+      allScope: () => financePages(()=>sb.from('scope_items').select('id,project_id,kind,notes,status,weight,cadence,due_on,done_on',{count:'exact'}).order('id')),
       saveScopeItem: (s) => s.id ? q(sb.from('scope_items').update(s).eq('id', s.id)) : q(sb.from('scope_items').insert(s)),
       deleteScopeItem: (id) => q(sb.from('scope_items').delete().eq('id', id)),
       setScopeStatus: (id, status, done_on) => q(sb.from('scope_items').update({ status, done_on: done_on || null }).eq('id', id)),
-      checks: (ids) => ids.length ? q(sb.from('scope_checks').select('*').in('item_id', ids).limit(2000)) : Promise.resolve([]),
+      checks: (ids) => ids.length ? financePages(()=>sb.from('scope_checks').select('*',{count:'exact'}).in('item_id', ids).order('id')) : Promise.resolve([]),
       async addCheck(item_id, period) { return q(sb.from('scope_checks').insert({ item_id, period, done_by: await meId() })); },
       removeCheck: (item_id, period) => q(sb.from('scope_checks').delete().eq('item_id', item_id).eq('period', period)),
 
       /* materiales */
-      materials: (pid) => q(sb.from('materials').select('*').eq('project_id', pid).order('created_at', { ascending: false })),
+      materials: (pid) => financePages(()=>sb.from('materials').select('*',{count:'exact'}).eq('project_id', pid).order('created_at', { ascending: false }).order('id')),
       async saveMaterial(m) {
         if (m.id) return q(sb.from('materials').update(m).eq('id', m.id));
         return q(sb.from('materials').insert({ ...m, added_by: await meId() }));
@@ -249,7 +256,7 @@
       deleteOption: (id) => q(sb.from('selection_options').delete().eq('id', id)),
 
       /* --- planos y fotos del antes --- */
-      planFiles: (pid) => q(sb.from('project_files').select('*').eq('project_id', pid).order('created_at', { ascending: false })),
+      planFiles: (pid) => financePages(()=>sb.from('project_files').select('*',{count:'exact'}).eq('project_id', pid).order('created_at', { ascending: false }).order('id')),
       async savePlanFile(f) {
         /* Un plano se encoge mucho menos que una foto: si lo apretamos
            como una foto de obra, los numeros de las cotas dejan de leerse. */
@@ -287,7 +294,7 @@
       deleteFixed: (id) => q(sb.from('fixed_costs').delete().eq('id', id)),
 
       /* chat y recibos */
-      messages: (pid) => q(sb.from('messages').select('*').eq('project_id', pid).order('created_at', { ascending: true }).limit(400)),
+      messages: (pid) => financePages(()=>sb.from('messages').select('*',{count:'exact'}).eq('project_id', pid).order('created_at', { ascending: true }).order('id')),
       receipts: pid => financePages(() => {
         const r=sb.from('messages').select('*',{count:'exact'}).eq('kind','receipt');
         return (pid ? r.eq('project_id',pid) : r).order('created_at',{ascending:false}).order('id');
@@ -316,8 +323,8 @@
       startBreak: () => q(sb.rpc('start_break')),
       endBreak: () => q(sb.rpc('end_break')),
       clockOut: () => q(sb.rpc('clock_out')),
-      entries: (from, to) => q(sb.from('time_entries').select('*, breaks:time_breaks(*)').gte('clock_in', from.toISOString()).lt('clock_in', to.toISOString()).order('clock_in', { ascending: true }).limit(5000)),
-      openEntries: () => q(sb.from('time_entries').select('*, breaks:time_breaks(*)').is('clock_out', null)),
+      entries: (from, to) => financePages(()=>sb.from('time_entries').select('*, breaks:time_breaks(*)',{count:'exact'}).gte('clock_in', from.toISOString()).lt('clock_in', to.toISOString()).order('clock_in', { ascending: true }).order('id')),
+      openEntries: () => financePages(()=>sb.from('time_entries').select('*, breaks:time_breaks(*)',{count:'exact'}).is('clock_out', null).order('id')),
       async saveEntry(e) {
         const row = { clock_in: e.clock_in, clock_out: e.clock_out || null };
         if (e.id) return q(sb.from('time_entries').update(row).eq('id', e.id));
@@ -373,7 +380,7 @@
       },
 
       /* contenido */
-      posts: () => q(sb.from('content_posts').select('*').order('due_on', { ascending: true, nullsFirst: false }).limit(500)),
+      posts: () => financePages(()=>sb.from('content_posts').select('*',{count:'exact'}).order('due_on', { ascending: true, nullsFirst: false }).order('id')),
       savePost: (p) => p.id ? q(sb.from('content_posts').update(p).eq('id', p.id)) : q(sb.from('content_posts').insert(p)),
       deletePost: (id) => q(sb.from('content_posts').delete().eq('id', id)),
 
@@ -382,7 +389,7 @@
       saveNetTarget: (network, weekly) => q(sb.from('net_targets').upsert({ network, weekly })),
 
       /* CRM */
-      leads: () => q(sb.from('funnel_leads').select('*').order('updated_at', { ascending: false }).limit(1000)),
+      leads: () => financePages(()=>sb.from('funnel_leads').select('*',{count:'exact'}).order('updated_at', { ascending: false }).order('id')),
       saveLead: (l) => l.id ? q(sb.from('funnel_leads').update(l).eq('id', l.id)) : q(sb.from('funnel_leads').insert(l)),
       deleteLead: (id) => q(sb.from('funnel_leads').delete().eq('id', id)),
     };
@@ -713,5 +720,5 @@
   window.API.shrink = shrink;
   /* El cliente de Supabase vive aquí, no en app.js. Nelly lo necesita
      para sus propias consultas. */
-  if (LIVE) { try { window.API.sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY); } catch (e) { /* demo */ } }
+  // Use the same signed-in client for every module.
 })();

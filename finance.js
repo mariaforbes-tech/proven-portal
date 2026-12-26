@@ -76,9 +76,9 @@ async function mount(root){
     }
     if(tab==='summary'){
      if(scope==='Proven'){
-      const projects=await read(db.from('ps_ops_projects').select('*').order('id').limit(100));
+      const projects=await read(db.from('ps_ops_verified').select('*').order('id').limit(100));
       const overview=box(body,'Obras · importes documentados, hasta 100 proyectos');
-      table(overview,['Proyecto','Contrato vigente','Cobrado aplicado','Por cobrar','Reserva','Margen'],projects.map(x=>[x.name,cash(x.contract_value),cash(x.collected),cash(x.due),cash(x.reserve),x.margin==null?'Pendiente':(100*x.margin).toFixed(1)+'%']));
+      table(overview,['Proyecto','Contrato vigente','Cobrado aplicado','Por cobrar','Reserva','Margen'],projects.map(x=>[x.name,cash(x.contract_value),cash(x.collected),cash(x.outstanding),x.ready?cash(x.reserve):'Pendiente',x.margin==null?'Pendiente':(100*x.margin).toFixed(1)+'%']));
       button(overview,'Ver soportes y costos',()=>go('projects'));button(overview,'Facturación',()=>go('ar'));
      }
      el(body,'p','Capital de trabajo, DSCR y efectivo bancario firme pendientes de conciliación. Las obligaciones sin incorporar al plan se revisan en Fuentes.');
@@ -107,7 +107,7 @@ async function mount(root){
         for(let i=0;;i+=500){const page=await read(db.from(name).select('*').order(key).range(i,i+499));out.push(...page);if(page.length<500)return out}
        };
        try{
-        const [ps,ar,ap,fixed,current]=await Promise.all(['ps_ops_projects','ps_ops_ar','payables','fixed_costs','ps_fin_current'].map(n=>all(n)));
+        const [ps,ar,ap,fixed,current]=await Promise.all(['ps_ops_verified','ps_ops_ar','payables','fixed_costs','ps_fin_current'].map(n=>all(n)));
         if(!form.isConnected||generation!==seq)return;
         const known=new Set(current.filter(x=>x.entity==='Proven').map(x=>x.ref)),choices=[];
         function add(source,x,row){
@@ -167,7 +167,7 @@ async function mount(root){
    if(generation!==seq||!root.isConnected)return;
    if(quiet&&panel.querySelector('form,details[open]'))return;
    panel.replaceChildren(body);lastKey=signature;lastDate=new Date().toLocaleString('es-US',{timeZone:'America/New_York'});
-   status.textContent='Lectura del portal · '+lastDate+' NY · F1.1';
+   status.textContent='Lectura del portal · '+lastDate+' NY · F1.1 · Integridad 2';
   }catch(err){
    if(generation!==seq)return;
    if(err.code==='42501'||err.code==='PGRST301'||err.code==='PGRST303'){panel.replaceChildren();lastKey=''}
