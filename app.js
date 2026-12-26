@@ -233,7 +233,7 @@
           if (!email.value.trim()) { err.textContent = t('reset_need'); return; }
           try { await API.reset(email.value.trim()); toast(t('reset_sent')); } catch (x) { err.textContent = errText(x); }
         } }, t('forgot'))));
-        if (API.live) card.append(h('small',{class:'hint'},'Proven · F1.1 · Integridad 2'));
+        if (API.live) card.append(h('small',{class:'hint'},'Proven · F1.1 · Integridad 3'));
         if (!API.live) card.append(h('p', { class: 'hint' }, t('demo_creds')));
       } else {
         const f = { name: h('input', { required: true, autocomplete: 'name' }), phone: h('input', { type: 'tel', required: true, autocomplete: 'tel', placeholder: '(555) 555-5555' }),
@@ -357,6 +357,15 @@
   function projectIntegrity(p) {
     return isFinance() && p?.id && p.integrity?.id===p.id ? p.integrity : null;
   }
+  function scheduleInfo(row,detail=false){
+    if(!isFinance()||!row?.work_plan)return null;
+    const plan=row.work_plan, entries=Array.isArray(plan.assignments)?plan.assignments:[];
+    const state=({confirmed:'Trabajo confirmado',scheduled:'Programado',completed:'Completado',paused:'En pausa',cancelled:'Cancelado'})[plan.work_state];
+    return h('div',{class:'plan-ops'},h('b',null,state,plan.target_day?' · Fecha objetivo '+plan.target_day:' · Sin fecha acordada'),
+      entries.length?h('p',null,'Plan de trabajo · '+entries.map(a=>a.owner).join(', ')):null,
+      detail?entries.map(a=>h('p',null,a.day+' · '+a.owner+' · '+a.work)):null,
+      detail?h('small',null,plan.source_ref+' · '+plan.observed+' · No acredita asistencia ni pago.'):null);
+  }
   function integrityMetrics(row) {
     if(!row||!isFinance())return null;
     const valid=row.ready===true;
@@ -375,6 +384,7 @@
       ['Margen',valid&&hasValue(row.margin)?(100*Number(row.margin)).toFixed(2)+' %':'Sin validar']
     ];
     return h('div',{class:'card'},h('small',null,'Control de obra · '+row.id+' · '+(valid?'Verificado':'Parcial · revisar fuentes')),
+      scheduleInfo(row,true),
       h('div',{class:'stats'},data.map(([name,value])=>h('div',{class:'stat'},h('span',null,name),h('b',null,value)))),
       h('details',null,h('summary',null,'Origen · Antes de ajustes, sin sumar al resultado'),
         [['Contrato','contract_value'],['Facturado','billed'],['Cobrado','collected'],['Por cobrar','outstanding'],['Exigible','due']]
@@ -392,7 +402,7 @@
     if(row) return h('div',{class:'prog'},h('div',null,
       h('b',null,'Avance físico · '+verifiedPct(row.physical_pct)),
       h('small',null,'Tareas · '+verifiedPct(row.task_pct)+' · '+(row.task_done??'—')+' / '+(row.task_count??'—')),
-      h('small',null,'Asignaciones · '+(row.assigned_count||'Sin registro'))));
+      h('small',null,'Jornadas registradas · '+(row.shift_count??'Sin verificar'))));
     const tasks=Array.isArray(items)?todoItems(items):[];
     return h('div',{class:'prog'},h('small',null,tasks.length?'Tareas visibles completadas · '+tasks.filter(x=>x.status==='done').length+' / '+tasks.length:'Avance físico sin verificar'));
   }
@@ -400,7 +410,7 @@
     const pts=pointItems(items).sort((a,b)=>Number(a.sort||0)-Number(b.sort||0));
     if(!pts.length)return null;
     return h('div',{class:'card'},
-      h('h3',null,'Puntos internos D37 · ponderación provisional'),
+      h('h3',null,'Puntos internos · ponderación provisional'),
       h('p',{class:'mut small'},'La clienta solo ve porcentajes. Actualizar los puntos de una subpartida exige revisar la evidencia y conciliar su total con el paquete. No sumar dos veces compras/instalaciones.'),
       pts.map(x=>{
         const m=pointData(x), earned=m.earned, total=x.weight;
@@ -429,6 +439,7 @@
   async function viewProjects(main) {
     if (S.projectId) return viewProject(main, S.projectId);
     const [list, allScope] = await Promise.all([API.projects(), API.allScope().catch(() => [])]);
+    if(projFilter==='plan'&&!list.some(p=>projectIntegrity(p)?.work_plan))projFilter='active';
     const withMoney=list.filter(p=>{
       const r=projectIntegrity(p);
       return r && [r.outstanding,r.due,r.residual].some(n=>hasValue(n)&&Number(n)>0);
@@ -436,14 +447,15 @@
     if(!withMoney.length&&projFilter==='money')projFilter='all';
     const people = isViewer() ? await API.profiles() : [];
     const pmap = {}; people.forEach((p) => { pmap[p.id] = p; });
-    const filtered = projFilter === 'money' ? withMoney
+    const filtered = projFilter === 'plan'?list.filter(p=>projectIntegrity(p)?.work_plan):projFilter === 'money' ? withMoney
       : list.filter((p) => projFilter === 'all' || p.status === projFilter);
-    const cnt = (k) => k === 'all' ? list.length : k === 'money' ? withMoney.length : list.filter((p) => p.status === k).length;
+    const cnt = (k) => k==='plan'?list.filter(p=>projectIntegrity(p)?.work_plan).length:k === 'all' ? list.length : k === 'money' ? withMoney.length : list.filter((p) => p.status === k).length;
     const keys = ['active', 'paused', 'done', 'all'];
+    if(list.some(p=>projectIntegrity(p)?.work_plan))keys.unshift('plan');
     if (withMoney.length) keys.unshift('money');
     const chips = keys.map((k) => h('button', { type: 'button', class: 'fchip' + (projFilter === k ? ' on' : '') + (k === 'money' ? ' money' : ''),
       onclick: () => { projFilter = k; projTouched = true; refresh(); } },
-      k==='money'?'Cobrar o facturar':t(k==='all'?'all':'st_'+k), ' ', h('span', { class: 'cnt' }, cnt(k))));
+      k==='plan'?'Plan verificado':k==='money'?'Cobrar o facturar':t(k==='all'?'all':'st_'+k), ' ', h('span', { class: 'cnt' }, cnt(k))));
     fill(main, secH(t('tab_projects'), isStaff() ? h('button', { class: 'btn sm', type: 'button', onclick: () => projectEditor(null, people) }, ico('plus', 16), t('new_project')) : null),
       h('div', { class: 'fchips' }, chips),
       integrityOverview(filtered),
@@ -453,11 +465,12 @@
         return h('button', { class: 'card pcard', type: 'button', onclick: () => { S.projectId = p.id; S.ptab = 'scope'; refresh(); } },
           h('div', { class: 'row between' }, h('h3', null, p.name), statusChip(p.status)),
           p.client ? h('p', { class: 'mut' }, p.client) : null,
+          scheduleInfo(summary),
           progressLabel(summary,allScope.filter(s=>s.project_id===p.id)),
-          summary?.issues?.length ? h('small',{class:'warn'},summary.evidence?.[0]?.text||summary.issues.find(x=>/decisi[oó]n|juliana|confirmad|aprobado/i.test(x))||summary.issues[0]) : null,
-          summary?h('small',null,'Cobrar '+verifiedMoney(summary.outstanding)+' · Exigible '+verifiedMoney(summary.due)+' · Facturar '+verifiedMoney(summary.residual)):null,
+          summary?.issues?.length ? h('small',{class:'warn'},summary.evidence?.find(x=>x.subject==='schedule')?.text||summary.evidence?.[0]?.text||summary.issues.find(x=>/decisi[oó]n|juliana|confirmad|aprobado/i.test(x))||summary.issues[0]) : null,
+          summary?h('small',null,'Por cobrar '+verifiedMoney(summary.outstanding)+' · Exigible '+verifiedMoney(summary.due)+' · Por facturar '+verifiedMoney(summary.residual)):null,
           p.address ? h('p', { class: 'addr' }, ico('pin', 14), p.address) : null,
-          h('div', { class: 'row gap' }, chip(p.members.length?t('n_people', { n: p.members.length }):'Sin asignación registrada', 'mut'), fore && pmap[fore.worker_id] ? chip(t('foreman') + ': ' + pmap[fore.worker_id].full_name.split(' ')[0], 'gold') : null));
+          h('div', { class: 'row gap' }, chip(p.members.length?t('n_people', { n: p.members.length }):'Sin asignación registrada en accesos', 'mut'), fore && pmap[fore.worker_id] ? chip(t('foreman') + ': ' + pmap[fore.worker_id].full_name.split(' ')[0], 'gold') : null));
       })) : empty(t('no_projects'), isStaff() ? t('no_projects_staff') : t('no_projects_worker')));
   }
 

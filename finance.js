@@ -76,8 +76,16 @@ async function mount(root){
     }
     if(tab==='summary'){
      if(scope==='Proven'){
-      const projects=await read(db.from('ps_ops_verified').select('*').order('id').limit(100));
-      const overview=box(body,'Obras · importes documentados, hasta 100 proyectos');
+      const projects=[];
+      for(let start=0;;){
+       const {data,error,count}=await db.from('ps_ops_verified').select('*',{count:'exact'}).order('id').range(start,start+499);
+       if(error||!data||(!Number.isInteger(count)&&data.length))throw Error('No se pudo verificar la cantidad de obras');
+       projects.push(...data);start+=data.length;
+       if(start===(count??0))break;
+       if(!data.length||start>count)throw Error('Lectura incompleta de obras');
+      }
+      if(new Set(projects.map(x=>x.id)).size!==projects.length)throw Error('Identificador repetido');
+      const overview=box(body,'Obras · importes documentados');
       table(overview,['Proyecto','Contrato vigente','Cobrado aplicado','Por cobrar','Reserva','Margen'],projects.map(x=>[x.name,cash(x.contract_value),cash(x.collected),cash(x.outstanding),x.ready?cash(x.reserve):'Pendiente',x.margin==null?'Pendiente':(100*x.margin).toFixed(1)+'%']));
       button(overview,'Ver soportes y costos',()=>go('projects'));button(overview,'Facturación',()=>go('ar'));
      }
@@ -116,7 +124,7 @@ async function mount(root){
          choices.push({...row,ref,payload:{source,id:x.id},project_id:row.project_id||x.project_id||null});
         }
         for(const x of ps)if(x.ready)add('project',x,{project_id:x.id,kind:'reserve',category:'Terminación',amount:x.reserve,title:x.name,due:week});
-        for(const x of ar)if(ps.some(p=>p.id===x.project_id&&p.ready))add('invoice',x,{kind:'income',probability:'likely',category:'Factura',title:'Factura '+x.number,amount:x.balance,due:x.due_on});
+        for(const x of ar)if(ps.some(p=>p.id===x.project_id&&p.ar_ok&&!p.blocked))add('invoice',x,{kind:'income',probability:'likely',category:'Factura',title:'Factura '+x.number,amount:x.balance,due:x.due_on});
         for(const x of ap)if(!x.settled_on&&x.paid!=null)add('payable',x,{kind:'out',category:'Operación',title:x.payee,amount:(x.amount-x.paid).toFixed(2)});
         for(const x of fixed)if(x.active&&['weekly','biweekly','monthly','quarterly','yearly','once'].includes(x.cadence))add('fixed',x,{kind:'fixed',fixed_id:x.id,category:'Fijos',title:x.title,amount:x.amount,cadence:x.cadence});
         if(!choices.length){el(form,'p','Sin saldos nuevos elegibles. Revisa las obras sin validar y las fuentes pendientes.');return}

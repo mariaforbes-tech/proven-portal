@@ -322,7 +322,7 @@
     /* Sin contrato, este cuadro imprimiría "Original Contract Amount $0.00"
        y un saldo calculado sobre ese cero. Al cliente le parece un error, y
        con razón: no hay cuenta de contrato que resumir. */
-    if (!bajoEstimado && v.sum.balance_after!=null) {
+    if (!bajoEstimado && v.sum?.balance_after!=null) {
       /* Cinco renglones y el total: si no se reserva el alto de la tabla,
          el título se queda solo al pie de una página y los números salen
          en la siguiente. */
@@ -485,7 +485,7 @@
         ? { k: o.k, t: o.t, sub: 'Change Order # ' + v.co_number } : { k: o.k, t: o.t };
     }), v.applied_to);
 
-    if(v.sum.balance!=null){
+    if(v.sum?.balance!=null){
     s.section(5, 'ACCOUNT STATUS AFTER THIS PAYMENT');
     s.table([{ t: '', w: CW - 120 }, { t: '', w: 120, a: 'r' }],
       [['Original Contract Amount', m(v.sum.contract)],
@@ -494,7 +494,7 @@
       [['REMAINING BALANCE', m(v.sum.balance)]]);
 
     }
-    s.section(v.sum.balance==null?5:6, 'ISSUED BY');
+    s.section(v.sum?.balance==null?5:6, 'ISSUED BY');
     s.pairs([[['Issued by, printed name', v.issued_by], ['Date Issued', v.issued_on]]]);
 
     s.y += 8;
@@ -2365,7 +2365,7 @@
       }
       var x=await q(sb.from('ps_ops_verified').select('id,original,contract_ok,approved_changes,billed,collected,contract_value,ar_ok,blocked,outstanding,due,issues').eq('id',pid).single());
       var ok=x.ar_ok && !x.blocked && x.contract_value!=null && x.collected!=null;
-      return [{contract_original:x.original,change_orders:x.contract_ok&&!x.blocked?x.approved_changes:null,
+      return [{contract_original:x.original,change_orders:x.contract_ok&&!x.blocked?(x.approved_changes??0):null,
         invoiced:x.billed,paid:x.collected,balance:ok?Math.round((Number(x.contract_value)-Number(x.collected))*100)/100:null,
         outstanding:x.outstanding,due:x.due,issues:x.issues}];
     },

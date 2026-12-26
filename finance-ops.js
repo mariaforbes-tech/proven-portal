@@ -83,6 +83,10 @@
       const cTitle=c=>(c.paid_on||c.due_on||'Sin fecha')+' · '+c.label+' · '+money(c.amount)
       if(!p.ready)line(page,'Cifras parciales de registros vinculados. Conciliar antes de decidir gastos, cobros o reservas.')
       for(const e of p.evidence||[])line(page,e.day+' · '+e.text+' · '+e.source);
+      if(p.work_plan){
+        line(page,'Plan · '+p.work_plan.source_ref+' · '+p.work_plan.observed+' · Objetivo '+(p.work_plan.target_day||'sin fecha'));
+        for(const a of p.work_plan.assignments)line(page,a.day+' · '+a.owner+' · '+a.work);
+      }
       if(p.blocked)line(page,'Conciliación pendiente. Los documentos se muestran como referencia y no generan una orden de cobro.');
       if(labor)line(page,'Sin coincidencia por día, obra y trabajador · marcaciones '+p.attendance_unlinked+' · jornadas '+p.labor_unlinked+'. Revisar antes de crear otro registro.');
       const metrics=el('div',null,'psgrid');page.append(metrics)

@@ -13,3 +13,7 @@
 #ps-cfo :is(td,th){padding:8px;text-align:left;white-space:nowrap;border-bottom:1px solid #edeae5}
 #ps-cfo th{position:sticky;top:0;background:#f6f3eb}
 #ps-cfo [role=status]{font-size:13px;color:var(--accent)}
+
+.shell main details.card,.shell .pcard,.shell main .stat{min-width:0;overflow-wrap:anywhere}
+.shell .prog small{display:block}
+@media(max-width:620px){.shell .topin,.shell .topin .who{flex-wrap:wrap;min-width:0;row-gap:5px}.shell .topin .logo{max-width:29%}}
