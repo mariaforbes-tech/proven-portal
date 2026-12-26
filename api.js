@@ -38,12 +38,37 @@
   const toDataURL = (f) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
 
   /* ======================= SUPABASE REAL ======================= */
+  // Lectura con orden total y conteo exacto. No publicar una colección parcial.
+  async function financePages(build, identity = row => row.id) {
+    const rows = [], seen = new Set();
+    let expected;
+    do {
+      const { data, count, error } = await build().range(rows.length, rows.length + 499);
+      if (error) throw error;
+      if (expected === undefined) expected = count;
+      if (!Number.isSafeInteger(count) || count < 0 || expected !== count || !Array.isArray(data)
+        || rows.length + data.length > count || (!data.length && rows.length < count)) {
+        throw new Error('Lectura incompleta o modificada. Actualiza el reporte.');
+      }
+      for (const row of data) {
+        const key = identity(row);
+        if (key == null || seen.has(key)) throw new Error('Referencia ausente o repetida. Actualiza el reporte.');
+        seen.add(key);
+        rows.push(row);
+      }
+    } while (rows.length < expected);
+    return rows;
+  }
   function liveAPI() {
     const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
     const q = async (p) => { const { data, error } = await p; if (error) throw error; return data; };
     const meId = async () => (await sb.auth.getUser()).data.user.id;
     return {
       live: true,
+      financePages,
+      laborExpenses: () => financePages(() => sb.from('expenses')
+        .select('id,spent_on,amount,vendor,memo,project_id,category', {count:'exact'})
+        .eq('category','labor').order('spent_on',{ascending:false}).order('id')),
       async session() { const { data } = await sb.auth.getSession(); return data.session ? data.session.user : null; },
       onRecovery(cb) { sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') cb(); }); },
       async signUp(o) {
@@ -81,7 +106,7 @@
 
       /* proyectos */
       async projects() {
-        const r = await q(sb.from('projects').select('*, project_members(worker_id, role)').order('created_at', { ascending: false }));
+        const r = await financePages(() => sb.from('projects').select('*, project_members(worker_id, role)', { count: 'exact' }).order('created_at', { ascending: false }).order('id'));
         return r.map((p) => ({ ...p, members: p.project_members || [] }));
       },
       async saveProject(p, members) {
@@ -160,7 +185,7 @@
       },
       saveTheme: (t) => q(sb.from('post_themes').update({ title: t.title, title_en: t.title_en, hint: t.hint }).eq('day', t.day)),
       /* --- deuda con trabajadores --- */
-      workerDebts: () => q(sb.from('worker_debts').select('*').order('sort')),
+      workerDebts: () => financePages(() => sb.from('worker_debts').select('*', { count: 'exact' }).order('sort').order('id')),
       debtBaseline: () => q(sb.from('debt_baseline').select('*').eq('id', 1)),
       saveWorkerDebt(r) {
         const row = { ...r, updated_at: new Date().toISOString() };
@@ -170,7 +195,7 @@
       deleteWorkerDebt: (id) => q(sb.from('worker_debts').delete().eq('id', id)),
       saveDebtBaseline: (started, note) => q(sb.from('debt_baseline')
         .upsert({ id: 1, started, note: note || '', updated_at: new Date().toISOString() })),
-      clientPayments: () => q(sb.from('client_payments').select('*')),
+      clientPayments: () => financePages(() => sb.from('client_payments').select('*', { count: 'exact' }).order('id')),
       /* --- marcar y mover plata: cobros al cliente y lo que le debemos a terceros --- */
       saveClientPayment(r) {
         const row = { ...r };
@@ -184,7 +209,7 @@
         return q(sb.from('payables').insert(row));
       },
       deletePayable: (id) => q(sb.from('payables').delete().eq('id', id)),
-      payables: () => q(sb.from('payables').select('*')),
+      payables: () => financePages(() => sb.from('payables').select('*', { count: 'exact' }).order('id')),
       /* --- opciones que el cliente escoge --- */
       options: (selId) => q(sb.from('selection_options').select('*').eq('selection_id', selId).order('sort')),
       async saveOption(o, file) {
@@ -257,13 +282,16 @@
       deletePlanFile: (id) => q(sb.from('project_files').delete().eq('id', id)),
 
       /* gastos fijos */
-      fixed: () => q(sb.from('fixed_costs').select('*').order('title')),
+      fixed: () => financePages(() => sb.from('fixed_costs').select('*', { count: 'exact' }).order('title').order('id')),
       saveFixed: (f) => f.id ? q(sb.from('fixed_costs').update(f).eq('id', f.id)) : q(sb.from('fixed_costs').insert(f)),
       deleteFixed: (id) => q(sb.from('fixed_costs').delete().eq('id', id)),
 
       /* chat y recibos */
       messages: (pid) => q(sb.from('messages').select('*').eq('project_id', pid).order('created_at', { ascending: true }).limit(400)),
-      receipts: () => q(sb.from('messages').select('*').eq('kind', 'receipt').order('created_at', { ascending: false }).limit(2000)),
+      receipts: pid => financePages(() => {
+        const r=sb.from('messages').select('*',{count:'exact'}).eq('kind','receipt');
+        return (pid ? r.eq('project_id',pid) : r).order('created_at',{ascending:false}).order('id');
+      }),
       async postMessage(m) {
         let file_path = null, file_name = null;
         if (m.file) {
@@ -325,23 +353,19 @@
       setDocStatus: (id, status, note) => q(sb.from('worker_documents').update({ status, note: note || '' }).eq('id', id)),
 
       /* pagos */
-      payments: () => q(sb.from('payments').select('*').order('paid_on', { ascending: false })),
+      payments: () => financePages(() => sb.from('payments').select('*', { count: 'exact' }).order('paid_on', { ascending: false }).order('id')),
       savePayment: (p) => q(sb.from('payments').insert(p)),
       deletePayment: (id) => q(sb.from('payments').delete().eq('id', id)),
 
       /* gastos */
-      expenses: (from, to) => q(sb.from('expenses').select('*').gte('spent_on', from).lte('spent_on', to).order('spent_on', { ascending: false }).limit(5000)),
+      expenses: (from, to) => financePages(() => sb.from('expenses').select('*', { count: 'exact' }).gte('spent_on', from).lte('spent_on', to).order('spent_on', { ascending: false }).order('id')),
       async saveExpense(e) {
         const row = { spent_on: e.spent_on, amount: e.amount, vendor: e.vendor || '', memo: e.memo || '', category: e.category || 'other', project_id: e.project_id || null };
         if (e.id) return q(sb.from('expenses').update(row).eq('id', e.id));
         return q(sb.from('expenses').insert({ ...row, source: e.source || 'manual', ext_id: e.ext_id || null, created_by: await meId() }));
       },
       deleteExpense: (id) => q(sb.from('expenses').delete().eq('id', id)),
-      async importExpenses(rows) {
-        const me = await meId();
-        const data = await q(sb.from('expenses').insert(rows.map((r) => ({ ...r, source: 'import', created_by: me }))).select('id'));
-        return (data || []).length;
-      },
+      async importExpenses() { throw new Error('Importación bancaria desactivada. Solo vista previa local.'); },
       async existingExtIds(ids) {
         if (!ids.length) return [];
         const r = await q(sb.from('expenses').select('ext_id').in('ext_id', ids));
@@ -668,7 +692,7 @@
         save();
       },
       async deleteExpense(id) { need(finance()); DB.expenses = DB.expenses.filter((e) => e.id !== id); save(); },
-      async importExpenses(rows) { need(finance()); rows.forEach((r) => DB.expenses.push({ ...r, id: uid(), source: 'import', created_by: DB.session, created_at: new Date().toISOString() })); save(); return rows.length; },
+      async importExpenses() { throw new Error('Importación bancaria desactivada. Solo vista previa local.'); },
       async existingExtIds(ids) { need(finance()); return DB.expenses.filter((e) => e.ext_id && ids.indexOf(e.ext_id) >= 0).map((e) => e.ext_id); },
 
       async posts() { need(admin()); return wait(DB.posts.slice().sort((a, b) => String(a.due_on || '9').localeCompare(String(b.due_on || '9')))); },

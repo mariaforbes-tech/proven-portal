@@ -1,0 +1,15 @@
+#ps-cfo{--accent:#82612c;color:#182638;font:15px/1.5 system-ui;min-width:0;max-width:100%;overflow-wrap:anywhere;margin:1rem 0 2rem}
+#ps-cfo .psbox{background:white;border:1px solid #dedbd3;border-radius:14px;padding:1rem;margin:12px 0;min-width:0;overflow:auto}
+#ps-cfo .psnav{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#ps-cfo .psgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr));gap:10px;align-items:end}
+#ps-cfo :is(button,input,select){font:inherit;border:1px solid #c7c5bd;border-radius:9px;color:inherit;background:#fff;max-width:100%;min-width:0;padding:8px;min-height:44px;box-sizing:border-box}
+#ps-cfo label{font-size:13px;display:grid;gap:4px}
+#ps-cfo :is(button,summary){cursor:pointer}
+#ps-cfo button:is([aria-pressed=true],:hover,[type=submit]){background:#17293e;color:#fff}
+#ps-cfo button:disabled{opacity:.6}
+#ps-cfo .psmetric{white-space:pre-line;text-align:left;border-top:3px solid #ba975b;min-height:90px;font-weight:650}
+#ps-cfo .pswrap{overflow:auto;max-height:55vh}
+#ps-cfo table{border-collapse:collapse;width:100%;font-size:14px}
+#ps-cfo :is(td,th){padding:8px;text-align:left;white-space:nowrap;border-bottom:1px solid #edeae5}
+#ps-cfo th{position:sticky;top:0;background:#f6f3eb}
+#ps-cfo [role=status]{font-size:13px;color:var(--accent)}

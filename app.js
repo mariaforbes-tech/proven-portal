@@ -388,19 +388,6 @@
           h('p',{class:'mut small'},'Dependencias: '+(d.dependency||'')));
       }));
   }
-  /* Compara lo hecho contra lo gastado: a mitad de obra eso sí dice la verdad. */
-  function health(project, pct, spent, hasCosts) {
-    /* Sin gastos cargados no se puede decir si vas ganando: decirlo sería mentira. */
-    if (!hasCosts) return { key: 'nodata', margin: null, earned: 0, spent: 0 };
-    if (!project.contract) return { key: 'none', margin: null, earned: 0, spent };
-    const earned = Number(project.contract) * (pct / 100);
-    if (earned <= 0) return { key: 'none', margin: null, earned: 0, spent };
-    const margin = (earned - spent) / earned;
-    const key = margin >= 0.3 ? 'winning' : margin >= 0.15 ? 'profit' : margin >= 0.05 ? 'even' : margin >= 0 ? 'watch' : 'losing';
-    return { key, margin, earned, spent };
-  }
-  const healthChip = (k) => chip(t('fs_' + k), k === 'winning' || k === 'profit' ? 'ok' : k === 'even' ? 'mut' : k === 'watch' ? 'warn' : k === 'losing' ? 'bad' : 'mut');
-  const hasCostsFor = (pid, exp, rec) => exp.some((e) => e.project_id === pid) || rec.some((m) => m.project_id === pid);
   function ring(pct, size) {
     const s = size || 52, r = (s - 7) / 2, c = 2 * Math.PI * r;
     const e = h('span', { class: 'ring', 'aria-label': pct + '%' });
@@ -421,7 +408,7 @@
        Sin esto, Jersey City desaparecía de la lista con $2,370 por cobrar adentro. */
     let owedIn = {}, owedOut = {};
     if (isViewer()) {
-      const [cps, pys] = await Promise.all([API.clientPayments().catch(() => []), API.payables().catch(() => [])]);
+      const [cps, pys] = await Promise.all([API.clientPayments(), API.payables()]);
       cps.forEach((c) => { if (!c.paid_on) owedIn[c.project_id] = (owedIn[c.project_id] || 0) + Number(c.amount || 0); });
       pys.forEach((y) => { const d = Number(y.amount || 0) - Number(y.paid || 0); if (d > 0) owedOut[y.project_id] = (owedOut[y.project_id] || 0) + d; });
     }
@@ -429,14 +416,6 @@
     const withMoney = list.filter((p) => openMoney(p) > 0);
     const people = isViewer() ? await API.profiles() : [];
     const pmap = {}; people.forEach((p) => { pmap[p.id] = p; });
-    /* El gasto por proyecto solo lo necesita quien ve los números */
-    let spentBy = {}, costExp = [], costRec = [];
-    if (isViewer()) {
-      const [exp, rec] = await Promise.all([API.expenses('2000-01-01', '2100-01-01').catch(() => []), API.receipts().catch(() => [])]);
-      costExp = exp; costRec = rec;
-      exp.forEach((e) => { if (e.project_id) spentBy[e.project_id] = (spentBy[e.project_id] || 0) + Number(e.amount); });
-      rec.forEach((m) => { spentBy[m.project_id] = (spentBy[m.project_id] || 0) + Number(m.amount || 0); });
-    }
     /* Al entrar, si hay plata abierta esa es la lista que importa. */
     if (projFilter === 'active' && !projTouched && withMoney.length) projFilter = 'money';
     const filtered = projFilter === 'money' ? withMoney
@@ -457,14 +436,12 @@
       filtered.length ? h('div', { class: 'grid' }, filtered.map((p) => {
         const fore = p.members.find((m) => m.role === 'foreman');
         const st = scopeStats(allScope.filter((s) => s.project_id === p.id), p);
-        const hl = isViewer() ? health(p, st.pct, spentBy[p.id] || 0, hasCostsFor(p.id, costExp, costRec)) : null;
         return h('button', { class: 'card pcard', type: 'button', onclick: () => { S.projectId = p.id; S.ptab = 'scope'; refresh(); } },
           h('div', { class: 'row between' }, h('h3', null, p.name), statusChip(p.status)),
           p.client ? h('p', { class: 'mut' }, p.client) : null,
           h('div', { class: 'prog' }, ring(st.pct), h('div', null,
             h('b', null, t('pct_done')), st.has ? h('small', null, t('of_scope', { a: st.done, b: st.total }))
               : h('small', null, st.manual ? t('from_tracker') : t('no_scope')))),
-          hl && hl.key !== 'none' && hl.key !== 'nodata' ? h('div', { class: 'row gap' }, healthChip(hl.key), h('small', { class: 'mut' }, Math.round(hl.margin * 100) + '%')) : null,
           (owedIn[p.id] || owedOut[p.id]) ? h('div', { class: 'row gap wrap owed' },
             owedIn[p.id] ? chip(t('f_in') + ' ' + money(owedIn[p.id]), 'warn') : null,
             owedOut[p.id] ? chip(t('f_out') + ' ' + money(owedOut[p.id]), 'bad') : null) : null,
@@ -831,25 +808,12 @@
   async function fillHealth(slot, p, pct) {
     if (!p.contract) { fill(slot, isStaff() ? h('p', { class: 'mut small' }, t('set_contract')) : null); return; }
     try {
-      const [exp, rec] = await Promise.all([API.expenses('2000-01-01', '2100-01-01'), API.receipts()]);
-      const spent = exp.filter((e) => e.project_id === p.id).reduce((s, e) => s + Number(e.amount), 0)
-        + rec.filter((m) => m.project_id === p.id).reduce((s, m) => s + Number(m.amount || 0), 0);
-      const hl = health(p, pct, spent, hasCostsFor(p.id, exp, rec));
-      if (hl.key === 'nodata') {
-        fill(slot, h('div', { class: 'card hcard nodata' }, h('div', { class: 'row between' }, h('h3', null, t('health_h')), chip(t('fs_nodata'), 'mut')),
-          h('div', { class: 'hgrid' }, h('div', null, h('span', null, t('contract_value')), h('b', null, money(p.contract)))),
-          h('p', { class: 'mut small' }, t('no_costs_yet'))));
-        return;
-      }
-      fill(slot, h('div', { class: 'card hcard ' + hl.key },
-        h('div', { class: 'row between' }, h('h3', null, t('health_h')), healthChip(hl.key)),
-        h('div', { class: 'hgrid' },
-          h('div', null, h('span', null, t('contract_value')), h('b', null, money(p.contract))),
-          h('div', null, h('span', null, t('earned')), h('b', null, money(hl.earned))),
-          h('div', null, h('span', null, t('spent_so_far')), h('b', null, money(spent))),
-          h('div', null, h('span', null, t('margin_now')), h('b', null, hl.margin == null ? '—' : Math.round(hl.margin * 100) + '%'))),
-        h('p', { class: 'mut small' }, t('health_hint') + ' ' + t('no_labor'))));
-    } catch (e) { fill(slot); }
+      const exp=await API.expenses('2000-01-01','2100-01-01');
+      const costs=exp.filter(e=>e.project_id===p.id);
+      fill(slot,h('div',{class:'card'},h('h3',null,'Gastos registrados'),
+        h('p',null,costs.length?money(costs.reduce((a,e)=>a+finCents(e.amount),0)/100):'Sin gastos registrados'),
+        h('small',null,'Recibos solo como soporte. El avance por puntos no determina el margen ni el ingreso devengado.')));
+    } catch (e) { fill(slot,empty('Información no disponible')); }
   }
 
   function taskEditor(s, pid, done, preKind) {
@@ -1334,7 +1298,7 @@
   async function receiptsPane(box, pid, names) {
     box.append(spin());
     let all;
-    try { all = (await API.messages(pid)).filter((m) => m.kind === 'receipt').reverse(); }
+    try { all = API.live ? await API.receipts(pid) : (await API.messages(pid)).filter(m => m.kind === 'receipt').reverse(); }
     catch (e) { console.warn(e); fill(box, empty(t('err_generic'), errText(e))); return; }
     const urls = await resolveUrls(all.map((m) => m.file_path));
     const total = all.reduce((s, m) => s + Number(m.amount || 0), 0);
@@ -1753,46 +1717,93 @@
 
   /* ============================ FINANZAS ============================ */
   const CATS = ['materials', 'tools', 'labor', 'permits', 'insurance', 'fuel', 'office', 'other'];
-  const FST = { mode: 'month', anchor: new Date(), project: '' };
+  // El calendario de la empresa es Nueva York, incluso para un usuario en otra zona.
+  function nyDay(instant = new Date()) {
+    nyDay.formatter ||= new Intl.DateTimeFormat('sv-SE', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+    return nyDay.formatter.format(new Date(instant));
+  }
+  const financeToday = () => new Date(nyDay() + 'T12:00:00');
+  const FST = { mode:'month', anchor:financeToday(), project:'' };
   function fRange() {
     if (FST.mode === 'week') { const a = weekStart(FST.anchor); return [a, addDays(a, 7)]; }
-    const a = new Date(FST.anchor.getFullYear(), FST.anchor.getMonth(), 1); return [a, new Date(a.getFullYear(), a.getMonth() + 1, 1)];
+    return [0,1].map(i=>new Date(FST.anchor.getFullYear(), FST.anchor.getMonth()+i, 1));
   }
-  function bars(title, map, total) {
-    const keys = Object.keys(map).sort((a, b) => map[b] - map[a]).slice(0, 8);
-    if (!keys.length) return null;
-    return h('div', { class: 'card' }, h('h3', null, title), h('div', { class: 'fbars' }, keys.map((k) => h('div', { class: 'fbar' },
-      h('span', { class: 'nm' }, k), h('span', { class: 'tr' }, h('i', { style: 'width:' + (total ? Math.max(2, (map[k] / total) * 100) : 0) + '%' })), h('b', null, money(map[k]))))));
+  function finCents(value) {
+    if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(String(value))) throw new Error('Importe inválido en el reporte.');
+    const cents = Math.round(Number(value)*100);
+    if (!Number.isSafeInteger(cents)) throw new Error('Importe fuera del rango permitido.');
+    return cents;
   }
-
-  /* ---------- LO QUE ENTRA ----------
-     Finanzas mostraba solo salidas. Un depósito de $21,249.41 del cliente
-     no aparecía por ningún lado, que es medio absurdo en una pantalla
-     que se llama Finanzas. */
-  async function incomeCard(slot, a, b, pm) {
-    let cps;
-    try { cps = await API.clientPayments(); } catch (e) { return; }
-    const paid = cps.filter((x) => x.paid_on);
-    const inR = paid.filter((x) => { const d = +new Date(x.paid_on + 'T12:00:00'); return d >= +a && d < +b; })
-      .sort((x, y) => String(y.paid_on).localeCompare(String(x.paid_on)));
-    const got = inR.reduce((n, x) => n + Number(x.amount || 0), 0);
-    const owed = cps.filter((x) => !x.paid_on).reduce((n, x) => n + Number(x.amount || 0), 0);
-    const next = cps.filter((x) => !x.paid_on && x.due_on)
-      .sort((x, y) => String(x.due_on).localeCompare(String(y.due_on)))[0];
-
-    fill(slot, h('div', { class: 'card' },
-      h('h3', null, t('fin_in_h')),
-      h('div', { class: 'stats' },
-        h('div', { class: 'stat ok' }, h('span', null, t('fin_in_got')), h('b', null, money(got))),
-        h('div', { class: 'stat' + (owed ? ' warn' : '') }, h('span', null, t('f_in')), h('b', null, money(owed))),
-        next ? h('div', { class: 'stat' }, h('span', null, t('fin_in_next')), h('b', null, money(next.amount)),
-          h('small', null, (pm[next.project_id] ? pm[next.project_id].name + ' · ' : '')
-            + fDate(next.due_on + 'T12:00:00', { month: 'short', day: 'numeric' }))) : null),
-      inR.length ? h('div', { class: 'list' }, inR.map((x) => h('div', { class: 'card lrow slim' },
-        h('div', null, h('b', null, L(x, 'label') + ' · ' + money(x.amount)),
-          h('small', null, [pm[x.project_id] ? pm[x.project_id].name : '',
-            fDate(x.paid_on + 'T12:00:00', { month: 'short', day: 'numeric' })].filter(Boolean).join(' · '))))))
-        : h('p', { class: 'mut small' }, t('fin_in_none'))));
+  function finMatch(row,pid) {
+    return !pid || (pid === 'unassigned' ? !row.project_id : row.project_id === pid);
+  }
+  async function payrollLinks() {
+    if(!API.sb || !isFinance()) return null;
+    const access=await API.sb.rpc('ps_fin_allowed');
+    if(access.error || access.data!==true) return null;
+    return API.financePages(()=>API.sb.from('ps_ops_entries')
+      .select('id,payment_id,expense_id,shift_id,project_id,amount,occurred',{count:'exact'})
+      .eq('kind','group').order('id'));
+  }
+  // Only verified overlaps are subtracted. A partially matched legacy payment retains its residual.
+  function paymentRemainders(payments,expenses,groups,start,end) {
+    const links=new Map(), used=new Map(), byId=new Map(expenses.map(x=>[x.id,x]));
+    const byPayment=new Map(payments.map(x=>[x.id,x]));
+    for(const g of groups||[]) {
+      if(!g.payment_id || g.occurred<start || g.occurred>=end) continue;
+      const e=byId.get(g.expense_id), p=byPayment.get(g.payment_id), cents=finCents(g.amount);
+      if(!e || !p || e.category!=='labor' || e.project_id!==g.project_id || e.spent_on!==g.occurred ||
+        p.paid_on!==g.occurred || cents<=0) throw new Error('Vínculo laboral incompatible. Revisar conciliación.');
+      const applied=(used.get(e.id)||0)+cents;
+      if(applied>finCents(e.amount)) throw new Error('Desembolso superior al gasto.');
+      used.set(e.id,applied);links.set(p.id,(links.get(p.id)||0)+cents);
+    }
+    return payments.flatMap(p=>{
+      if(!links.has(p.id))return [p];
+      const remaining=finCents(p.amount)-links.get(p.id);
+      if(remaining<0)throw new Error('Desembolso superior al pago.');
+      return remaining?[{...p,amount:remaining/100,memo:'Remanente · '+(p.memo||'')}]:[];
+    });
+  }
+  function finRows(expenses,payments,clients,pid) {
+    const rows=[];
+    for (const [source,list,date,sign] of [['expenses',expenses,'spent_on',-1],['payments',payments,'paid_on',-1],['client_payments',clients,'paid_on',1]]) {
+      for (const o of list) {
+        if (!finMatch(o,pid) || (source==='client_payments' && !o.paid_on)) continue;
+        if (!o.id || !o[date]) throw new Error('Movimiento sin referencia o fecha.');
+        rows.push({ref:source+':'+o.id,source,o,day:o[date],cents:sign*finCents(o.amount)});
+      }
+    }
+    return rows.sort((a,b)=>b.day.localeCompare(a.day)||a.ref.localeCompare(b.ref));
+  }
+  function finPeriod(rows,start,end) {
+    return rows.filter(r=>r.day>=start && r.day<end);
+  }
+  function finSum(rows) { return rows.reduce((sum,r)=>sum+r.cents,0); }
+  const finCat = r => r.source==='client_payments'?'Cobro':r.source==='payments'?'labor':r.o.category||'other';
+  const finName = r => r.source==='client_payments'?r.o.label||'Cobro':r.source==='payments'?'Nómina · '+(r.o.method||'—'):r.o.vendor||'Sin proveedor';
+  const finProject = (o,pm) => o.project_id ? pm[o.project_id]?.name || o.project_id : 'Sin asignar';
+  function finBars(title,rows,key) {
+    const sums=new Map();
+    for(const r of rows) sums.set(key(r),(sums.get(key(r))||0)-r.cents);
+    const sorted=Array.from(sums.entries()).sort((a,b)=>b[1]-a[1]);
+    const entries=sorted.slice(0,8);
+    if(sorted.length>8) entries.push(['Resto · '+(sorted.length-8),sorted.slice(8).reduce((s,e)=>s+e[1],0)]);
+    const scale=entries.reduce((n,e)=>n+Math.abs(e[1]),0)||1;
+    return entries.length ? h('div',{class:'card'},h('h3',null,title),h('div',{class:'fbars'},entries.map(([k,v])=>
+      h('div',{class:'fbar'},h('span',{class:'nm'},k),h('span',{class:'tr'},v?h('i',{style:'width:'+Math.abs(v)/scale*100+'%'}):null),h('b',null,money(v/100)))))) : null;
+  }
+  function incomeCard(clients,rows,pm) {
+    const unpaid = clients.filter(c=>!c.paid_on);
+    const today=nyDay();
+    const stat=(title,amount)=>h('div',{class:'stat'},h('span',null,title),h('b',null,money(amount/100)));
+    const sumDue=match=>unpaid.filter(match).reduce((s,r)=>s+finCents(r.amount),0);
+    return h('div',{class:'card'},h('h3',null,'Cobros y cuotas programadas'),
+      h('div',{class:'stats'},stat('Cobrado en el período',finSum(rows)),
+        stat('Vencido a hoy',sumDue(r=>r.due_on && r.due_on<today)),
+        stat('Desde hoy',sumDue(r=>r.due_on>=today)),stat('Sin vencimiento',sumDue(r=>!r.due_on))),
+      h('small',{class:'mut'},'Pendientes de todos los períodos para el filtro de obra. Verificar facturas y conciliación antes de comprometer fondos.'),
+      rows.map(r=>h('p',null,r.day+' · '+finProject(r.o,pm)+' · '+finName(r)+' · '+money(r.cents/100))));
   }
 
   /* ---------- DEUDA CON TRABAJADORES ----------
@@ -1808,8 +1819,8 @@
 
       const nowOwed = rows.reduce((n, x) => n + Number(x.balance || 0), 0);
       const started = Number(base.started || 0);
-      const closed = Math.max(0, started - nowOwed);
-      const pct = started > 0 ? Math.min(100, Math.round((closed / started) * 100)) : 0;
+      const closed = started - nowOwed;
+      
       const openRows = rows.filter((x) => Number(x.balance) > 0);
       const doneRows = rows.filter((x) => !(Number(x.balance) > 0));
 
@@ -1835,9 +1846,6 @@
             h('div', { class: 'two' }, field(t('dbt_owed') + ' ($)', f.balance), field(t('phone'), f.phone)),
             field(t('notes'), f.notes),
             h('div', { class: 'acts' },
-              x.id ? h('button', { class: 'btn ghost danger-t', type: 'button', onclick: async () => {
-                if (await askConfirm(t('dbt_del_q'))) { await API.deleteWorkerDebt(x.id); m.close(); draw(); }
-              } }, t('delete')) : null,
               save)));
       }
 
@@ -1845,12 +1853,12 @@
       function payDown(x) {
         const amt = h('input', { type: 'number', step: '0.01', min: '0.01', max: String(x.balance),
           inputmode: 'decimal', required: true, value: x.balance });
-        const save = h('button', { class: 'btn', type: 'submit' }, t('dbt_pay'));
+        const save = h('button', { class: 'btn', type: 'submit' }, 'Ajustar saldo');
         const left = h('p', { class: 'mut sm' }, '');
         const show = () => { const v = Number(amt.value || 0);
           left.textContent = t('dbt_left', { m: money(Math.max(0, Number(x.balance) - v)) }); };
         amt.addEventListener('input', show); show();
-        const m = modal(t('dbt_pay') + ' · ' + x.payee,
+        const m = modal('Ajustar saldo' + ' · ' + x.payee,
           h('form', { class: 'mb frm', onsubmit: (e) => { e.preventDefault(); run(save, async () => {
             const v = Number(amt.value);
             const bal = Math.max(0, Math.round((Number(x.balance) - v) * 100) / 100);
@@ -1888,7 +1896,7 @@
               x.settled_on ? t('dbt_settled', { d: fDate(x.settled_on + 'T12:00:00', { month: 'short', day: 'numeric' }) }) : '']
               .filter(Boolean).join(' · '))),
           h('div', { class: 'row' },
-            open && isFinance() ? h('button', { class: 'btn sm', type: 'button', onclick: () => payDown(x) }, t('dbt_pay')) : null,
+            open && isFinance() ? h('button', { class: 'btn sm', type: 'button', onclick: () => payDown(x) }, 'Ajustar saldo') : null,
             isFinance() ? h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => editor(x) }, ico('edit', 16)) : null));
       };
 
@@ -1899,10 +1907,8 @@
           h('div', { class: 'stat' }, h('span', null, t('dbt_was')), h('b', null, money(started))),
           h('div', { class: 'stat' + (nowOwed ? ' warn' : ' ok') }, h('span', null, t('dbt_now')), h('b', null, money(nowOwed)),
             h('small', null, t('dbt_people', { n: openRows.length }))),
-          h('div', { class: 'stat ok' }, h('span', null, t('dbt_closed')), h('b', null, money(closed)))),
-        h('div', { class: 'dbar', role: 'img', 'aria-label': t('dbt_pct', { n: pct }) },
-          h('span', { style: 'width:' + pct + '%' })),
-        h('p', { class: 'mut small' }, t('dbt_pct', { n: pct })),
+          h('div', { class: 'stat ok' }, h('span', null, 'Reducción neta'), h('b', null, money(closed)))),
+        h('p',{class:'mut small'},'El cambio neto de saldo no acredita pagos. Confirmar contra desembolsos.'),
         openRows.length ? h('div', { class: 'list' }, openRows.map(row)) : h('p', { class: 'mut small' }, t('dbt_none')),
         doneRows.length ? h('details', { class: 'more' }, h('summary', null, t('dbt_done', { n: doneRows.length })),
           h('div', { class: 'list' }, doneRows.map(row))) : null,
@@ -1943,184 +1949,223 @@
     } catch(err){fill(slot,h('div',{class:'card'},'Balance familiar no disponible: '+(err.message || 'error de consulta')));}
   }
 
-  async function payrollMobileCard(slot, projects) {
+  async function payrollMobileCard(slot, projects,scope) {
     if (!isFinance() || !API.sb) return;
     try {
-      const [pr,rr,sr,dr]=await Promise.all([API.sb.from('profiles').select('id,full_name,compensation_class').eq('status','approved').eq('is_client',false),API.sb.from('worker_rates').select('*'),API.sb.from('labor_shifts').select('*').order('work_date',{ascending:false}).limit(100),API.sb.from('labor_disbursements').select('labor_shift_id,amount')]);
-      for(const x of [pr,rr,sr,dr]) if(x.error)throw x.error;
-      const names=Object.fromEntries(pr.data.map(p=>[p.id,p])); const rates=Object.fromEntries(rr.data.map(r=>[r.worker_id,r])); const paid={}; dr.data.forEach(d=>paid[d.labor_shift_id]=(paid[d.labor_shift_id]||0)+Number(d.amount));
-      const worker=h('select',{required:true},h('option',{value:''},'Trabajador'),pr.data.filter(p=>rates[p.id]).map(p=>h('option',{value:p.id},p.full_name)));
+      const pages=API.financePages;
+      const [people,rateList,shifts,disbursements,expenses]=await Promise.all([
+        pages(()=>API.sb.from('profiles').select('id,full_name,compensation_class',{count:'exact'}).eq('status','approved').eq('is_client',false).order('id')),
+        pages(()=>API.sb.from('worker_rates').select('*',{count:'exact'}).order('worker_id'),r=>r.worker_id),
+        pages(()=>API.sb.from('labor_shifts').select('*',{count:'exact'}).order('work_date',{ascending:false}).order('id')),
+        pages(()=>API.sb.from('labor_disbursements').select('id,labor_shift_id,amount,expense_id,paid_on',{count:'exact'}).order('id')),
+        API.laborExpenses()
+      ]);
+      const names=Object.fromEntries(people.map(p=>[p.id,p]));
+      const rates=Object.fromEntries(rateList.map(r=>[r.worker_id,r]));
+      for(const g of scope.groups||[]) disbursements.push({labor_shift_id:g.shift_id,expense_id:g.expense_id,amount:g.amount,paid_on:g.occurred});
+      const paid={},used=new Set();
+      for(const d of disbursements) {
+        paid[d.labor_shift_id]=(paid[d.labor_shift_id]||0)+finCents(d.amount);
+        used.add(d.expense_id);
+      }
+      const visible=shifts.filter(s=>scope.project==='all'||finMatch(s,scope.project));
+      const period=visible.filter(s=>s.work_date>=scope.start && s.work_date<=scope.through);
+      const selected=new Set(visible.map(s=>s.id));
+      const accrued=period.reduce((a,s)=>a+finCents(s.amount),0);
+      const applied=disbursements.filter(d=>selected.has(d.labor_shift_id)&&d.paid_on>=scope.start&&d.paid_on<=scope.through)
+        .reduce((a,d)=>a+finCents(d.amount),0);
+      const outstanding=s=>finCents(s.amount)-(paid[s.id]||0);
+      const balances=new Map();
+      visible.forEach(s=>balances.set(s.worker_id,(balances.get(s.worker_id)||0)+outstanding(s)));
+      const unlinked=expenses.filter(e=>!used.has(e.id));
+      const worker=h('select',{required:true},h('option',{value:''},'Trabajador'),people.filter(p=>rates[p.id]).map(p=>h('option',{value:p.id},p.full_name)));
       const project=h('select',{required:true},h('option',{value:''},'Proyecto'),projects.map(p=>h('option',{value:p.id},p.name)));
-      const date=h('input',{type:'date',value:dkey(new Date()),required:true}); const unit=h('select',null,h('option',{value:'day'},'Día'),h('option',{value:'hour'},'Hora'),h('option',{value:'job'},'Trabajo'));
+      if(scope.project!=='all'&&scope.project!=='unassigned')project.value=scope.project;
+      const date=h('input',{type:'date',value:nyDay(),required:true}); const unit=h('select',null,h('option',{value:'day'},'Día'),h('option',{value:'hour'},'Hora'),h('option',{value:'job'},'Trabajo'));
       const units=h('input',{type:'number',min:'0.01',step:'0.01',value:'1',required:true}); const desc=h('input',{placeholder:'Actividad'}); const rate=h('p',{class:'mut'},'Selecciona trabajador');
       const preview=()=>{const r=rates[worker.value];rate.textContent=r?'Tarifa oficial: '+money(r.rate_amount)+' / '+r.rate_unit:'Selecciona trabajador';}; worker.addEventListener('change',preview);
       const save=h('button',{class:'btn',type:'submit'},'Guardar jornada');
       const form=h('form',{onsubmit:async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;try{const x=await API.sb.rpc('register_official_labor_shift',{p_project:project.value,p_worker:worker.value,p_date:date.value,p_units:Number(units.value),p_unit:unit.value,p_description:desc.value});if(x.error)throw x.error;toast('Jornada registrada');refresh();}catch(err){toast(err.message,true);save.disabled=false;}}},h('label',null,'Trabajador',worker),rate,h('label',null,'Proyecto',project),h('label',null,'Fecha',date),h('label',null,'Unidad',unit),h('label',null,'Cantidad',units),h('label',null,'Actividad',desc),save);
-      const rows=sr.data.map(s=>{const due=Math.round((Number(s.amount)-(paid[s.id]||0))*100)/100;const p=names[s.worker_id];const method=h('select',null,h('option',{value:'cash'},'Cash'),h('option',{value:'zelle'},'Zelle'),h('option',{value:'check'},'Cheque'),h('option',{value:'transfer'},'Transferencia'));const pd=h('input',{type:'date',value:dkey(new Date()),required:true});const amt=h('input',{type:'number',min:'0.01',max:String(due),step:'0.01',value:String(due),required:true});const btn=h('button',{class:'btn sm',type:'submit'},'Registrar pago realizado');return h('div',{class:'card'},h('b',null,(p?p.full_name:'Trabajador')+' · '+money(s.amount)),h('p',{class:'mut'},s.work_date+' · '+(projects.find(j=>j.id===s.project_id)||{}).name+' · Saldo '+money(due)),due>0&&p&&p.compensation_class==='external'?h('form',{onsubmit:async e=>{e.preventDefault();if(btn.disabled)return;if(!await askConfirm('¿Confirmas que este pago ya se realizó y no está registrado como gasto?'))return;btn.disabled=true;try{const x=await API.sb.rpc('record_labor_payment',{p_shift:s.id,p_amount:Number(amt.value),p_paid_on:pd.value,p_method:method.value});if(x.error)throw x.error;toast('Pago registrado');refresh();}catch(err){toast(err.message,true);btn.disabled=false;}}},h('label',null,'Fecha de pago',pd),h('label',null,'Importe',amt),h('label',null,'Método',method),btn):due>0?h('p',{class:'mut'},'Remuneración interna: consultar balance familiar.'):null);});
-      fill(slot,h('div',{class:'card'},h('h3',null,'Nómina · Registro móvil'),form,h('h3',null,'Últimas jornadas'),rows));
+      function shiftRow(s) {
+        const due=outstanding(s)/100,p=names[s.worker_id];
+        const card=h('div',{class:'card'},h('b',null,(p?.full_name||'Trabajador')+' · '+money(s.amount)),
+          h('p',{class:'mut'},s.work_date+' · '+(projects.find(j=>j.id===s.project_id)?.name||'Sin asignar')+' · Saldo '+money(due)));
+        if(scope.groups===null || due<=0 || p?.compensation_class!=='external') return card;
+        const method=h('select',null,['cash','zelle','check','transfer'].map(m=>h('option',{value:m},m)));
+        const pd=h('input',{type:'date',value:nyDay(),required:true,max:nyDay()});
+        const amt=h('input',{type:'number',min:'0.01',max:String(due),step:'0.01',value:String(due),required:true});
+        const link=h('select',{required:true});
+        function candidates() {
+          const options=unlinked.filter(e=>e.project_id===s.project_id && Number(e.amount)===Number(amt.value));
+          fill(link,h('option',{value:''},'Selecciona el gasto ya registrado'),
+            options.map(e=>h('option',{value:e.id},[e.spent_on,e.vendor,e.memo,money(e.amount),e.id.slice(-8)].join(' · '))),
+            options.length?null:h('option',{value:'new'},'Confirmo que no existe gasto previo'));
+          link.value='';
+        }
+        candidates(); amt.addEventListener('input',candidates);
+        const btn=h('button',{class:'btn sm',type:'submit'},'Registrar pago realizado');
+        card.append(h('form',{onsubmit:async ev=>{
+          ev.preventDefault();if(btn.disabled||!link.value)return;
+          btn.disabled=true;
+          const params={p_shift:s.id,p_amount:Number(amt.value),p_paid_on:pd.value,p_method:method.value,
+            p_existing_expense:link.value==='new'?null:link.value};
+          try {
+            const match=unlinked.find(x=>x.id===params.p_existing_expense);
+            if(params.p_existing_expense && !match) throw new Error('Referencia de gasto inválida.');
+            const question=match?'Vincular el gasto de '+match.vendor+' del '+match.spent_on:'Crear un gasto nuevo por pago ya realizado';
+            if(!await askConfirm(question+' · '+p.full_name+' · '+money(params.p_amount)+' · '+params.p_paid_on+'?')) {btn.disabled=false;return;}
+            const fresh=await API.laborExpenses();
+            const prior=await pages(()=>API.sb.from('labor_disbursements').select('id,expense_id',{count:'exact'}).order('id'));
+            const links=await payrollLinks();
+            if(!links)throw new Error('No se pudo verificar la conciliación de pagos.');
+            const taken=new Set([...prior,...links].map(r=>r.expense_id));
+            const eligible=fresh.filter(e=>!taken.has(e.id)&&e.project_id===s.project_id&&Number(e.amount)===params.p_amount);
+            if(match ? !eligible.some(e=>e.id===match.id) : eligible.length>0) throw new Error('Cambió la conciliación. Actualiza antes de registrar.');
+            const x=await API.sb.rpc('record_labor_payment',params);
+            if(x.error)throw x.error;
+            toast('Pago registrado');refresh();
+          } catch(err) { toast('Verifica el historial y actualiza antes de reintentar. '+err.message,true); }
+        }},field('Fecha de pago',pd),field('Importe',amt),field('Método',method),field('Gasto de la misma obra e importe',link),btn));
+        return card;
+      }
+      const page=h('div');
+      function draw(i) {
+        fill(page,h('button',{class:'lnk',disabled:!i,onclick:()=>draw(i-1)},t('prev')),
+          h('button',{class:'lnk',disabled:(i+1)*20>=visible.length,onclick:()=>draw(i+1)},t('next')),
+          visible.slice(i*20,i*20+20).map(shiftRow));
+      }
+      draw(0);
+      fill(slot,h('div',{class:'card'},h('h3',null,'Nómina · Registro móvil'),
+        h('p',null,'Período seleccionado · Devengado '+money(accrued/100)+' · Desembolsos vinculados '+money(applied/100)),
+        h('small',{class:'mut'},'Los desembolsos ya tienen gasto asociado. El devengado refleja la fecha de trabajo.'),
+        h('details',null,h('summary',null,'Saldo por trabajador · Todas las fechas de la obra seleccionada'),
+          Array.from(balances,([id,c])=>h('p',null,(names[id]?.full_name||id)+' · '+money(c/100)))),
+        form,h('h3',null,'Jornadas de la selección · Todas las fechas'),page));
     }catch(err){fill(slot,h('div',{class:'card'},'Nómina no disponible: '+err.message));}
   }
 
   async function trackerReconciliationCard(slot, projects) {
     if (!isFinance() || !API.sb) return;
     try {
-      const r=await API.sb.from('tracker_reconciliation').select('*').order('source_row');
-      if(r.error)throw r.error;
-      const rows=r.data||[];
+      const rows=await API.financePages(()=>API.sb.from('tracker_reconciliation').select('*',{count:'exact'}).order('project_id').order('source_row'),r=>r.project_id+':'+r.source_row);
       const pending=rows.filter(x=>x.status!=='resolved');
       const total=pending.reduce((n,x)=>n+Number(x.tracker_paid)-Number(x.supabase_paid),0);
-      fill(slot,h('div',{class:'card'},h('h3',null,'Conciliación histórica · Project Tracker'),h('b',null,money(total)+' por verificar'),h('p',{class:'mut'},'Comparación histórica; no constituye efectivo disponible ni cobros nuevos. No se incluye en los balances definitivos.'),rows.map(x=>h('div',{class:'lrow slim'},h('div',null,h('b',null,(projects.find(p=>p.id===x.project_id)||{}).name||x.project_id),h('small',null,'Fila '+x.source_row+' · '+x.observed_on+' · '+x.status+' · '+x.notes)),h('div',null,h('b',null,money(x.tracker_paid)),h('small',null,'Supabase: '+money(x.supabase_paid)))))));
+      fill(slot,h('div',{class:'card'},h('h3',null,'Conciliación histórica · Project Tracker'),h('b',null,pending.length+' pendientes · Neto '+money(total)+' · Diferencia absoluta '+money(pending.reduce((n,x)=>n+Math.abs(Number(x.tracker_paid)-Number(x.supabase_paid)),0))),h('p',{class:'mut'},'Comparación histórica; no constituye efectivo disponible ni cobros nuevos. No se incluye en los balances definitivos.'),rows.map(x=>h('div',{class:'lrow slim'},h('div',null,h('b',null,(projects.find(p=>p.id===x.project_id)||{}).name||x.project_id),h('small',null,'Fila '+x.source_row+' · '+x.observed_on+' · '+x.status+' · '+x.notes)),h('div',null,h('b',null,money(x.tracker_paid)),h('small',null,'Supabase: '+money(x.supabase_paid)))))));
     }catch(e){fill(slot,h('div',{class:'card'},'Conciliación no disponible: '+e.message));}
   }
 
+  let financeGeneration=0;
   async function viewFinance(main) {
-    const [a, b] = fRange(); const bEnd = addDays(b, -1);
-    const [exp, rec, pays, projects] = await Promise.all([
-      API.expenses(dkey(a), dkey(bEnd)), API.receipts(), API.payments(), API.projects(),
+    const generation=++financeGeneration;
+    const [a,b]=fRange(), bEnd=addDays(b,-1), start=dkey(a), end=dkey(b), pid=FST.project;
+    const weekly=FST.mode==='week', n=weekly?8:6;
+    const anchor=i=>weekly?addDays(a,i*7):new Date(a.getFullYear(),a.getMonth()+i,1);
+    const [exp,receipts,legacy,projects,clients,groups]=await Promise.all([
+      API.expenses(dkey(anchor(1-n)),dkey(bEnd)),API.receipts(),API.payments(),API.projects(),API.clientPayments(),payrollLinks()
     ]);
-    const pm = {}; projects.forEach((p) => { pm[p.id] = p; });
-    const inRange = (d) => +new Date(d) >= +a && +new Date(d) < +b;
-    let ex = exp.slice(); const rc = rec.filter((m) => inRange(m.created_at)); const py = pays.filter((p) => inRange(p.paid_on + 'T12:00:00'));
-    let rcF = rc, pyF = py;
-    if (FST.project) { ex = ex.filter((e) => e.project_id === FST.project); rcF = rc.filter((m) => m.project_id === FST.project); pyF = []; }
-    const tEx = ex.reduce((s, e) => s + Number(e.amount), 0);
-    const tRc = rcF.reduce((s, m) => s + Number(m.amount || 0), 0);
-    const tPy = pyF.reduce((s, p) => s + Number(p.amount), 0);
-    const tot = tEx + tRc + tPy;
-    const byCat = {}; ex.forEach((e) => { const k = t('cat_' + (CATS.indexOf(e.category) >= 0 ? e.category : 'other')); byCat[k] = (byCat[k] || 0) + Number(e.amount); });
-    rcF.forEach((m) => { const k = t('cat_materials'); byCat[k] = (byCat[k] || 0) + Number(m.amount || 0); });
-    const byVen = {}; ex.forEach((e) => { const k = e.vendor || '—'; byVen[k] = (byVen[k] || 0) + Number(e.amount); });
-    rcF.forEach((m) => { const k = m.vendor || '—'; byVen[k] = (byVen[k] || 0) + Number(m.amount || 0); });
-    const byProj = {}; ex.forEach((e) => { if (e.project_id && pm[e.project_id]) { const k = pm[e.project_id].name; byProj[k] = (byProj[k] || 0) + Number(e.amount); } });
-    rcF.forEach((m) => { if (pm[m.project_id]) { const k = pm[m.project_id].name; byProj[k] = (byProj[k] || 0) + Number(m.amount || 0); } });
-
-    /* tendencia: 8 semanas o 6 meses hacia atrás */
-    const units = []; const n = FST.mode === 'week' ? 8 : 6;
-    for (let i = n - 1; i >= 0; i--) {
-      const s = FST.mode === 'week' ? addDays(a, -7 * i) : new Date(a.getFullYear(), a.getMonth() - i, 1);
-      const e2 = FST.mode === 'week' ? addDays(s, 7) : new Date(s.getFullYear(), s.getMonth() + 1, 1);
-      const v = exp.concat([]).length ? 0 : 0;
-      units.push({ s, e: e2, v, label: FST.mode === 'week' ? String(s.getDate()) : fDate(s, { month: 'narrow' }) });
-    }
-    const far = units[0].s;
-    const allExp = await API.expenses(dkey(far), dkey(addDays(b, -1)));
-    units.forEach((u) => {
-      u.v = allExp.filter((e) => { const d = new Date(e.spent_on + 'T12:00:00'); return d >= u.s && d < u.e && (!FST.project || e.project_id === FST.project); }).reduce((s, e) => s + Number(e.amount), 0)
-        + rec.filter((m) => { const d = new Date(m.created_at); return d >= u.s && d < u.e && (!FST.project || m.project_id === FST.project); }).reduce((s, m) => s + Number(m.amount || 0), 0)
-        + (FST.project ? 0 : pays.filter((p) => { const d = new Date(p.paid_on + 'T12:00:00'); return d >= u.s && d < u.e; }).reduce((s, p) => s + Number(p.amount), 0));
+    if(generation!==financeGeneration || S.tab!=='finance') return;
+    const pm=Object.fromEntries(projects.map(p=>[p.id,p]));
+    if(pid && pid!=='unassigned' && !pm[pid]) { FST.project=''; return refresh(); }
+    const pays=paymentRemainders(legacy,exp,groups,dkey(anchor(1-n)),end);
+    const all=finRows(exp,pays,clients,pid);
+    const rows=finPeriod(all,start,end);
+    const out=rows.filter(r=>r.source!=='client_payments'), incoming=rows.filter(r=>r.source==='client_payments');
+    const unassigned=pid && pid!=='unassigned' ? finPeriod(finRows([],pays,[],'unassigned'),start,end):[];
+    const supports=receipts.filter(o=>finMatch(o,pid) && nyDay(o.created_at)>=start && nyDay(o.created_at)<end);
+    const today=nyDay();
+    const periodStatus=(first,last)=>first>today?'Futuro':last>today?'Parcial':'Período transcurrido';
+    const scope={start,through:dkey(bEnd),project:pid||'all',status:periodStatus(start,end)};
+    const units=Array.from({length:n},(_,i)=>{
+      const left=dkey(anchor(i-n+1)),right=dkey(anchor(i-n+2));
+      const cents=-finSum(finPeriod(all,left,right).filter(r=>r.source!=='client_payments'));
+      return {left,cents,status:periodStatus(left,right)};
     });
-    const peak = Math.max(1, ...units.map((u) => u.v));
-    const psel = h('select', { 'aria-label': t('project'), onchange: (e) => { FST.project = e.target.value; refresh(); } }, h('option', { value: '' }, t('all_projects')), projects.map((p) => h('option', { value: p.id }, p.name))); psel.value = FST.project;
-    const shift = (k) => { FST.anchor = FST.mode === 'week' ? addDays(FST.anchor, 7 * k) : new Date(FST.anchor.getFullYear(), FST.anchor.getMonth() + k, 1); refresh(); };
-    const label = FST.mode === 'week' ? fDate(a, { month: 'short', day: 'numeric' }) + ' – ' + fDate(bEnd, { month: 'short', day: 'numeric' }) : fDate(a, { month: 'long', year: 'numeric' });
-    const rows = ex.map((e) => ({ kind: 'e', d: e.spent_on, o: e })).concat(rcF.map((m) => ({ kind: 'r', d: dkey(m.created_at), o: m })), pyF.map((p) => ({ kind: 'p', d: p.paid_on, o: p })))
-      .sort((x, y) => y.d.localeCompare(x.d)).slice(0, 80);
-    fill(main, 
-      secH(t('tab_finance'), h('div', { class: 'acts' },
-        isFinance() ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => importer(projects) }, ico('down', 16), t('import_bank')) : null,
-        isFinance() ? h('button', { class: 'btn sm', type: 'button', onclick: () => expenseEditor(null, projects) }, ico('plus', 16), t('add_expense')) : null)),
+    const peak=Math.max(1,...units.map(u=>Math.abs(u.cents)));
+    const psel=h('select',{'aria-label':t('project'),value:pid,onchange:e=>{FST.project=e.target.value;refresh();}},
+      h('option',{value:''},t('all_projects')),h('option',{value:'unassigned'},'Sin asignar'),projects.map(p=>h('option',{value:p.id},p.name)));
+    const shift=k=>{FST.anchor=anchor(k);refresh();};
+    const label=start+' – '+scope.through;
+    const stat=(title,cents)=>h('div',{class:'stat'},h('span',null,title),h('b',null,money(cents/100)));
+    const list=h('div',{class:'list'});
+    function page(i) {
+      const offset=i*80,show=rows.slice(offset,offset+80);
+      fill(list,rows.length?h('div',{class:'row between'},
+        h('button',{class:'lnk',type:'button',disabled:!i,onclick:()=>page(i-1)},t('prev')),
+        (offset+1)+'–'+(offset+show.length)+' / '+rows.length,
+        h('button',{class:'lnk',type:'button',disabled:offset+80>=rows.length,onclick:()=>page(i+1)},t('next'))):empty(t('no_expenses')),
+        show.map(r=>h('div',{class:'card lrow slim'},h('div',null,h('b',null,finName(r)+' · '+money(r.cents/100)),
+          h('small',null,[r.day,finCat(r),finProject(r.o,pm),r.o.memo,r.ref].filter(Boolean).join(' · '))),
+          isFinance() && r.source==='expenses' && r.o.source==='manual' && !r.o.ext_id && r.o.category!=='labor'?
+            h('button',{class:'ib',type:'button','aria-label':t('edit'),onclick:()=>expenseEditor(r.o,projects)},ico('edit',16)):null)));
+    }
+    page(0);
+    fill(main,h('div',{id:'ps-cfo'}),
+      secH(t('tab_finance'),h('div',{class:'acts'},
+        isFinance()?h('button',{class:'btn ghost sm',type:'button',onclick:importer},ico('down',16),'Vista previa CSV'):null,
+        isFinance()?h('button',{class:'btn sm',type:'button',onclick:()=>expenseEditor(null,projects)},ico('plus',16),t('add_expense')):null)),
       h('div', { class: 'tsbar' },
         h('div', { class: 'seg', role: 'group' }, ['week', 'month'].map((k) => h('button', { type: 'button', class: FST.mode === k ? 'on' : '', 'aria-pressed': FST.mode === k ? 'true' : 'false', onclick: () => { FST.mode = k; refresh(); } }, t(k)))),
         h('div', { class: 'nav2' }, h('button', { class: 'ib', type: 'button', 'aria-label': t('prev'), onclick: () => shift(-1) }, ico('back', 18)), h('b', null, label),
           h('button', { class: 'ib flip', type: 'button', 'aria-label': t('next'), onclick: () => shift(1) }, ico('back', 18)),
-          h('button', { class: 'lnk', type: 'button', onclick: () => { FST.anchor = new Date(); refresh(); } }, t('today'))),
-        psel,
-        h('button', { class: 'btn ghost sm', type: 'button', onclick: () => exportQB(rows, pm) }, ico('down', 16), t('export_qb'))),
-      h('div', { id: 'incomeslot' }),
-      isFinance() ? h('div', { id: 'familyslot' }) : null,
-      isFinance() ? h('div', { id: 'payrollslot' }) : null,
-      isFinance() ? h('div', { id: 'reconcileslot' }) : null,
-      h('div', { class: 'stats' },
-        h('div', { class: 'stat' }, h('span', null, t('fin_total')), h('b', null, money(tot)), h('small', null, t('only_out'))),
-        h('div', { class: 'stat' }, h('span', null, t('fin_expenses')), h('b', null, money(tEx))),
-        h('div', { class: 'stat' }, h('span', null, t('fin_receipts')), h('b', null, money(tRc))),
-        FST.project ? null : h('div', { class: 'stat' }, h('span', null, t('fin_payments')), h('b', null, money(tPy)))),
-      h('div', { class: 'card' }, h('h3', null, FST.mode === 'week' ? t('week') : t('month')),
-        h('div', { class: 'trend' }, units.map((u, i) => h('span', { class: 'b' + (i === units.length - 1 ? ' hi' : ''), style: 'height:' + Math.max(2, (u.v / peak) * 100) + '%', title: money(u.v) }, h('span', null, u.label)))),
-        h('p', { class: 'mut small', style: 'margin-top:22px' }, t('fin_total') + ': ' + money(units[units.length - 1].v))),
-      h('div', { class: 'grid2' }, bars(t('fin_by_cat'), byCat, tot), bars(t('fin_by_vendor'), byVen, tot), bars(t('fin_by_project'), byProj, tot)),
-      h('div', { id: 'debtslot' }),
-      h('div', { id: 'fixedslot' }),
-      h('h3', { class: 'sub' }, t('fin_recent')),
-      rows.length ? h('div', { class: 'list' }, rows.map((r) => {
-        const o = r.o;
-        const ttl = r.kind === 'e' ? (o.vendor || t('fin_expenses')) : r.kind === 'r' ? (o.vendor || t('receipt')) : t('fin_payments');
-        const sub = [fDate(r.d + (r.kind === 'r' ? '' : 'T12:00:00'), { month: 'short', day: 'numeric' }),
-          r.kind === 'e' ? t('cat_' + (CATS.indexOf(o.category) >= 0 ? o.category : 'other')) : r.kind === 'r' ? t('src_receipt') : o.method,
-          o.project_id && pm[o.project_id] ? pm[o.project_id].name : '', r.kind === 'e' ? t('src_' + o.source) : '', o.memo || o.body || ''].filter(Boolean).join(' · ');
-        return h('div', { class: 'card lrow slim' }, h('div', null, h('b', null, ttl + ' · ' + money(o.amount)), h('small', null, sub)),
-          r.kind === 'e' && isFinance() ? h('div', { class: 'row' }, h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => expenseEditor(o, projects) }, ico('edit', 16)),
-            h('button', { class: 'ib', type: 'button', 'aria-label': t('delete'), onclick: async () => { if (await askConfirm(t('del_expense_q'))) { await API.deleteExpense(o.id); refresh(); } } }, ico('x', 16))) : null);
-      })) : empty(t('no_expenses')));
-    const fs = main.querySelector('#fixedslot'); if (fs) fixedCosts(fs, a, exp);
-    const inc = main.querySelector('#incomeslot'); if (inc) incomeCard(inc, a, b, pm);
-    const dbt = main.querySelector('#debtslot'); if (dbt) debtCard(dbt);
-    const family = main.querySelector('#familyslot'); if (family) familyBalanceCard(family);
-    const payroll = main.querySelector('#payrollslot'); if (payroll) payrollMobileCard(payroll, projects);
-    const reconciliation=main.querySelector('#reconcileslot'); if(reconciliation) trackerReconciliationCard(reconciliation,projects);
+          h('button', { class: 'lnk', type: 'button', onclick: () => { FST.anchor = financeToday(); refresh(); } }, t('today'))),
+        psel,isFinance()?h('button',{class:'btn ghost sm',type:'button',disabled:!rows.length||groups===null,onclick:()=>exportQB(rows,pm,scope)},ico('down',16),t('export_qb')+' · '+rows.length):null),
+      groups===null?h('p',{class:'warn'},'Conciliación de pagos agrupados sin verificar. Reporte preliminar.'):null,
+      h('p',{class:'mut'},scope.status+' · Nueva York · Registros operativos sin conciliación bancaria. Revisar pagos heredados antes de contabilizar.'),
+      incomeCard(clients.filter(o=>finMatch(o,pid)),incoming,pm),
+      h('div',{class:'stats'},stat('Gastos registrados',-finSum(out.filter(r=>r.source==='expenses'))),
+        stat('Pagos heredados',-finSum(out.filter(r=>r.source==='payments'))),
+        stat('Total de salidas',-finSum(out)),stat('Flujo registrado',finSum(rows))),
+      h('p',{class:'mut'},supports.length+' recibos por fecha de carga. Se conservan como soporte y se excluyen de costos y exportación.'),
+      unassigned.length?h('p',{class:'warn'},'También hay '+unassigned.length+' pagos sin obra por '+money(-finSum(unassigned)/100)+'. Revisar en Sin asignar.'):null,
+      h('div',{class:'card'},h('h3',null,'Salidas registradas · '+t(FST.mode)),
+        h('div',{class:'trend'},units.map((u,i)=>h('span',{class:'b'+(i===n-1?' hi':''),title:u.left+' · '+u.status+' · '+money(u.cents/100),
+          style:'height:'+Math.abs(u.cents)/peak*100+'%;min-height:0;'+(!u.cents?'background:none;border:0;':'')},
+          h('small',null,weekly?u.left.slice(5):u.left.slice(0,7))))),
+        h('details',null,h('summary',null,'Ver períodos y valores'),units.map(u=>h('p',null,u.left+' · '+u.status+' · '+money(u.cents/100))))),
+      h('div',{class:'grid2'},finBars(t('fin_by_cat'),out,finCat),finBars(t('fin_by_vendor'),out,finName),finBars(t('fin_by_project'),out,r=>finProject(r.o,pm))),
+      h('h3',{class:'sub'},t('fin_recent')),list,
+      isFinance()?h('div',{id:'payrollslot'}):null,
+      isFinance()?h('button',{class:'btn ghost sm',type:'button',onclick:()=>{
+        if(!window.PSCFO?.open) return toast('Motor de obligaciones no disponible.',true);
+        window.PSCFO.open('fixed'); document.getElementById('ps-cfo')?.scrollIntoView();
+      }},'Gastos fijos y obligaciones'):null,
+      isFinance()?h('h3',null,'Controles generales · Sin filtro de período ni obra'):null,
+      isFinance()?['familyslot','reconcileslot','debtslot'].map(id=>h('div',{id})):null);
+    if(isFinance()) {
+      payrollMobileCard(main.querySelector('#payrollslot'),projects,{...scope,groups});
+      debtCard(main.querySelector('#debtslot'));
+      familyBalanceCard(main.querySelector('#familyslot'));
+      trackerReconciliationCard(main.querySelector('#reconcileslot'),projects);
+      try {
+        if (!window.PSCFO?.mount) throw new Error();
+        await window.PSCFO?.mount(document.getElementById('ps-cfo'));
+      } catch {
+        if(generation===financeGeneration && S.tab==='finance') fill(main.querySelector('#ps-cfo'),empty('Motor financiero no disponible','Recarga la página antes de usar las obligaciones.'));
+      }
+    }
   }
 
-  /* ---------- gastos fijos: lo que se paga pase lo que pase ---------- */
-  async function fixedCosts(slot, monthStart, expInRange) {
-    let list = [];
-    try { list = await API.fixed(); } catch (e) { fill(slot); return; }
-    const active = list.filter((f) => f.active);
-    const mk = dkey(monthStart).slice(0, 7);
-    const paidId = (f) => 'fx:' + f.id + ':' + mk;
-    const isPaid = (f) => expInRange.some((e) => e.ext_id === paidId(f));
-    const paid = active.filter(isPaid);
-    const total = active.reduce((s, f) => s + Number(f.amount), 0);
-    const row = (f) => {
-      const on = isPaid(f);
-      return h('div', { class: 'ckrow' + (on ? ' done' : '') },
-        isFinance() ? h('button', { class: 'tick', type: 'button', 'aria-pressed': on ? 'true' : 'false', 'aria-label': t('mark_paid'), onclick: (e) => run(e.currentTarget, async () => {
-          if (on) { const ex = expInRange.find((x) => x.ext_id === paidId(f)); if (ex) await API.deleteExpense(ex.id); }
-          else await API.saveExpense({ spent_on: dkey(new Date(monthStart.getFullYear(), monthStart.getMonth(), Math.min(f.due_day || 1, 28))), amount: Number(f.amount), vendor: f.vendor || f.title, memo: f.title, category: f.category, project_id: null, source: 'manual', ext_id: paidId(f) });
-          refresh();
-        }) }, ico('check', 15)) : h('span', { class: 'tick' + (on ? ' done' : '') }, on ? ico('check', 15) : null),
-        h('div', { class: 'tx' }, h('b', null, f.title + ' · ' + money(f.amount)),
-          h('small', null, [f.vendor, f.due_day ? t('due_day') + ' ' + f.due_day : '', f.owner, t('cat_' + (CATS.indexOf(f.category) >= 0 ? f.category : 'other'))].filter(Boolean).join(' · '))),
-        isFinance() ? h('button', { class: 'ib', type: 'button', 'aria-label': t('edit'), onclick: () => fixedEditor(f) }, ico('edit', 15)) : null);
-    };
-    fill(slot, 
-      h('div', { class: 'sech', style: 'margin-top:22px' }, h('div', null, h('h3', null, t('fixed_h')), h('p', { class: 'mut small' }, t('fixed_sub'))),
-        isFinance() ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => fixedEditor(null) }, ico('plus', 16), t('add_fixed')) : null),
-      active.length ? h('div', { class: 'stats' },
-        h('div', { class: 'stat' }, h('span', null, t('fixed_month')), h('b', null, money(total)), h('small', null, t('fixed_paid', { a: paid.length, b: active.length }))),
-        h('div', { class: 'stat ' + (paid.length === active.length ? 'ok' : 'warn') }, h('span', null, t('paid_label')), h('b', null, money(paid.reduce((s, f) => s + Number(f.amount), 0))))) : null,
-      active.length ? h('div', { class: 'cklist' }, active.map(row)) : empty(t('no_fixed')),
-      active.length && isFinance() ? h('p', { class: 'mut small' }, t('fixed_note')) : null);
+  function financeCSV(rows,pm,scope) {
+    const safe=v=>/^[\s\u0000-\u001f]*[=+\-@]/.test(String(v))?"'"+v:v;
+    const seen=new Set();
+    const out=[['Date','Description','Amount','Category','Project','Source','Reference','ProjectID','From','Through','ProjectFilter','PeriodStatus']];
+    for(const r of rows) {
+      if(!r.ref || seen.has(r.ref) || !Number.isSafeInteger(r.cents) || r.day<scope.start || r.day>scope.through ||
+        (scope.project!=='all' && !finMatch(r.o,scope.project))) throw new Error('Referencia, filtros o importe inválidos.');
+      seen.add(r.ref);
+      out.push([r.day,safe([finName(r),r.o.memo].filter(Boolean).join(' · ')),(r.cents/100).toFixed(2),safe(finCat(r)),safe(finProject(r.o,pm)),r.source,
+        safe(r.ref),safe(r.o.project_id||''),scope.start,scope.through,scope.project,scope.status]);
+    }
+    if(out.length!==rows.length+1 || out.slice(1).reduce((s,r)=>s+finCents(r[2]),0)!==finSum(rows)) throw new Error('El CSV no cuadra.');
+    return out.map(line=>line.map(csvCell).join(',')).join('\r\n');
   }
-  function fixedEditor(f) {
-    const x = { title: h('input', { required: true, value: f ? f.title : '' }), vendor: h('input', { value: f ? f.vendor : '' }),
-      amount: h('input', { type: 'number', step: '0.01', min: '0', required: true, inputmode: 'decimal', value: f ? f.amount : '' }),
-      cadence: h('select', null, [['monthly', 'cad_monthly'], ['weekly', 'cad_week'], ['quarterly', 'cad_quarterly'], ['yearly', 'cad_yearly']].map(([v, k]) => h('option', { value: v }, t(k)))),
-      day: h('input', { type: 'number', min: '1', max: '31', value: f && f.due_day != null ? f.due_day : '' }),
-      cat: h('select', null, CATS.map((c) => h('option', { value: c }, t('cat_' + c)))),
-      owner: h('input', { value: f ? f.owner : '' }), active: h('input', { type: 'checkbox', checked: f ? f.active : true }) };
-    x.cadence.value = f ? f.cadence : 'monthly'; x.cat.value = f ? f.category : 'office';
-    const save = h('button', { class: 'btn', type: 'submit' }, t('save'));
-    const m = modal(f ? t('edit_fixed') : t('add_fixed'), h('form', { class: 'mb frm', onsubmit: (e) => { e.preventDefault(); run(save, async () => {
-      await API.saveFixed({ id: f && f.id, title: x.title.value.trim(), vendor: x.vendor.value.trim(), amount: Number(x.amount.value),
-        cadence: x.cadence.value, due_day: x.day.value === '' ? null : Number(x.day.value), category: x.cat.value, owner: x.owner.value.trim(), active: x.active.checked, notes: f ? f.notes : '' });
-      m.close(); toast(t('saved')); refresh(); }); } },
-      field(t('fixed_title'), x.title), h('div', { class: 'two' }, field(t('amount') + ' ($)', x.amount), field(t('every'), x.cadence)),
-      h('div', { class: 'two' }, field(t('due_day'), x.day), field(t('category'), x.cat)),
-      h('div', { class: 'two' }, field(t('vendor'), x.vendor), field(t('owner_who'), x.owner)),
-      h('label', { class: 'chk' }, x.active, h('span', null, t('active'))),
-      h('div', { class: 'acts' }, f ? h('button', { class: 'btn ghost danger-t', type: 'button', onclick: async () => { if (await askConfirm(t('del_fixed_q'))) { await API.deleteFixed(f.id); m.close(); refresh(); } } }, t('delete')) : null, save)));
-  }
-  function exportQB(rows, pm) {
-    const out = [['Date', 'Description', 'Amount', 'Category', 'Project', 'Source'].map(csvCell).join(',')];
-    rows.forEach((r) => {
-      const o = r.o;
-      out.push([r.d, r.kind === 'p' ? t('fin_payments') + ' ' + (o.memo || '') : (o.vendor || '') + ' ' + (o.memo || o.body || ''),
-        (-Math.abs(Number(o.amount || 0))).toFixed(2),
-        r.kind === 'e' ? t('cat_' + (CATS.indexOf(o.category) >= 0 ? o.category : 'other')) : r.kind === 'r' ? t('cat_materials') : t('cat_labor'),
-        o.project_id && pm[o.project_id] ? pm[o.project_id].name : '', r.kind === 'e' ? t('src_' + o.source) : r.kind === 'r' ? t('src_receipt') : 'portal'].map(csvCell).join(','));
-    });
-    download('quickbooks-' + dkey(new Date()) + '.csv', out.join('\n'));
-    toast(t('qb_hint'));
+  function exportQB(rows,pm,scope) {
+    if(!isFinance()) return;
+    try {
+      const csv=financeCSV(rows,pm,scope);
+      download('quickbooks-'+scope.start+'-'+scope.through+'-'+scope.project+'.csv',csv);
+      toast(rows.length+' registros · Neto '+money(finSum(rows)/100));
+    } catch(e) { toast(e.message,true); }
   }
   function expenseEditor(e, projects) {
     const f = { date: h('input', { type: 'date', required: true, value: e ? e.spent_on : dkey(new Date()) }),
@@ -2151,82 +2196,72 @@
       else if (c === '\n' || c === '\r') { if (cell !== '' || row.length) { row.push(cell); rows.push(row); row = []; cell = ''; } if (c === '\r' && text[i + 1] === '\n') i++; }
       else cell += c;
     }
+    if (q) throw new Error('CSV con comillas sin cerrar.');
     if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
     return rows.filter((r) => r.some((x) => String(x).trim() !== ''));
   }
-  const parseMoney = (v) => { const s = String(v || '').replace(/[^0-9.\-()]/g, ''); if (!s) return NaN; const neg = /\(/.test(String(v)); const n = parseFloat(s.replace(/[()]/g, '')); return isNaN(n) ? NaN : (neg ? -n : n); };
-  function parseDate(v) {
-    const s = String(v || '').trim();
-    let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return m[0];
-    m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
-    if (m) { let y = m[3]; if (y.length === 2) y = '20' + y; return y + '-' + pad(m[1]) + '-' + pad(m[2]); }
-    const d = new Date(s); return isNaN(+d) ? null : dkey(d);
+  // Sin escritura ni llamadas de red. El archivo normalizado identifica fuente y signo por fila.
+  const bankHeaders=['provider','external_id','transaction_id','version','status','occurred','posted','amount','currency','description'];
+  function validBankDate(day) {
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+    const d=new Date(day+'T00:00:00Z');
+    return Number.isFinite(+d) && d.toISOString().slice(0,10)===day;
   }
-  function importer(projects) {
-    const body = h('div', { class: 'mb' }); const m = modal(t('import_h'), body, { wide: true });
-    const fileIn = h('input', { type: 'file', accept: '.csv,text/csv', hidden: true, onchange: (e) => { const f = e.target.files[0]; if (f) read(f); } });
-    const drop = h('div', { class: 'drop', tabindex: '0', role: 'button', onclick: () => fileIn.click(), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileIn.click(); } } },
-      ico('file', 30), h('p', null, h('b', null, t('pick_file'))), h('small', { class: 'mut' }, 'CSV'));
-    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
-    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-    drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) read(f); });
-    fill(body, h('p', { class: 'mut' }, t('import_p')), drop, fileIn);
-    function read(file) {
-      const r = new FileReader();
-      r.onload = () => { try { step2(parseCSV(String(r.result))); } catch (e) { console.warn(e); toast(t('import_bad'), true); } };
-      r.onerror = () => toast(t('import_bad'), true);
-      r.readAsText(file);
-    }
-    function step2(rows) {
-      if (rows.length < 2) { toast(t('import_none'), true); return; }
-      const head = rows[0].map((x) => String(x).trim()); const data = rows.slice(1);
-      const guess = (re, fb) => { const i = head.findIndex((x) => re.test(x)); return i >= 0 ? i : fb; };
-      const mk = (lbl, def) => { const s = h('select', null, head.map((x, i) => h('option', { value: i }, x || ('Col ' + (i + 1))))); s.value = String(def); return { s, el: field(lbl, s) }; };
-      const cD = mk(t('col_date'), guess(/date|fecha/i, 0));
-      const cA = mk(t('col_amount'), guess(/amount|debit|monto|valor|charge/i, Math.max(0, head.length - 1)));
-      const cT = mk(t('col_desc'), guess(/desc|name|payee|memo|concepto|detalle/i, 1));
-      const psel = h('select', null, h('option', { value: '' }, '—'), projects.map((p) => h('option', { value: p.id }, p.name)));
-      const csel = h('select', null, CATS.map((c) => h('option', { value: c }, t('cat_' + c)))); csel.value = 'materials';
-      const out = h('div'); const go = h('button', { class: 'btn', type: 'button' });
-      let ready = [];
-      async function recompute() {
-        const di = +cD.s.value, ai = +cA.s.value, ti = +cT.s.value;
-        const parsed = []; let skipped = 0;
-        data.forEach((r) => {
-          /* Si la fila no trae las mismas columnas que el encabezado, el archivo viene torcido y los
-             montos se correrían de columna. Antes que guardar un número equivocado, se omite la fila. */
-          if (r.length !== head.length) { skipped++; return; }
-          const d = parseDate(r[di]); const amt = parseMoney(r[ai]);
-          if (!d || isNaN(amt) || amt === 0) { skipped++; return; }
-          if (/credit|deposit|refund|payment received|transfer in/i.test(String(r[ti] || ''))) return;
-          parsed.push({ amt, spent_on: d, amount: Math.abs(amt), vendor: String(r[ti] || '').trim().slice(0, 80), memo: '',
-            category: csel.value, project_id: psel.value || null, ext_id: 'bk:' + d + ':' + Math.abs(amt).toFixed(2) + ':' + String(r[ti] || '').trim().slice(0, 24) });
-        });
-        /* Si el archivo trae positivos y negativos, lo positivo es plata que entra: no es gasto. */
-        const mixed = parsed.some((x) => x.amt < 0) && parsed.some((x) => x.amt > 0);
-        const onlyOut = (mixed ? parsed.filter((x) => x.amt < 0) : parsed).map((x) => { const y = Object.assign({}, x); delete y.amt; return y; });
-        const ids = onlyOut.map((x) => x.ext_id);
-        let dupes = [];
-        try { dupes = await API.existingExtIds(ids); } catch (e) { /* sigue */ }
-        ready = onlyOut.filter((x) => dupes.indexOf(x.ext_id) < 0);
-        const sum = ready.reduce((s, x) => s + x.amount, 0);
-        go.textContent = t('import_go', { n: ready.length }); go.disabled = !ready.length;
-        fill(out, h('p', { class: 'mut small' }, t('import_found', { n: onlyOut.length })
-          + (dupes.length ? ' ' + t('import_dupes', { n: dupes.length }) : '') + (skipped ? ' ' + t('import_skipped', { n: skipped }) : '')),
-          ready.length ? h('div', { class: 'prev' }, h('table', null, h('tbody', null, ready.slice(0, 60).map((x) => h('tr', null, h('td', null, x.spent_on), h('td', null, x.vendor), h('td', null, money(x.amount))))))) : null,
-          ready.length ? h('p', { class: 'row between', style: 'margin-top:6px' }, h('b', null, t('fin_total')), h('b', null, money(sum))) : empty(t('import_none')));
-      }
-      [cD.s, cA.s, cT.s, csel, psel].forEach((s) => s.addEventListener('change', recompute));
-      go.addEventListener('click', () => run(go, async () => {
-        const rows2 = ready.map((x) => ({ ...x, category: csel.value, project_id: psel.value || null }));
-        await API.importExpenses(rows2); m.close(); toast(t('imported_ok', { n: rows2.length })); refresh();
-      }));
-      fill(body, h('p', { class: 'mut' }, t('import_map')), h('div', { class: 'two' }, cD.el, cA.el), cT.el,
-        h('div', { class: 'two' }, field(t('category'), csel), field(t('project'), psel)), out, h('div', { class: 'acts' }, go));
-      recompute();
-    }
+  function bankPreview(csv,convention) {
+    if(!['credits-positive','debits-positive'].includes(convention)) throw new Error('Confirma el signo de origen.');
+    const [header,...rows]=parseCSV(csv);
+    const fields=(header||[]).map(x=>x.trim().toLowerCase());
+    if(new Set(fields).size!==fields.length || !fields.every(Boolean) || !bankHeaders.every(k=>fields.includes(k)) || !rows.length)
+      throw new Error('Comprueba el encabezado, los IDs y las filas del CSV normalizado.');
+    const seen=new Map();
+    return rows.map((values,i)=>{
+      const row=Object.fromEntries(fields.map((k,j)=>[k,String(values[j]||'').trim()]));
+      const result={line:i+2,row,error:''};
+      try {
+        if(values.length!==fields.length) throw new Error('Columnas desplazadas');
+        if(!row.provider || row.external_id.length<=4 || !row.transaction_id || !/^[1-9]\d*$/.test(row.version) || Number(row.version)>2147483647)
+          throw new Error('Identificación de origen o versión incompleta');
+        if(!['pending','posted','removed'].includes(row.status) || !validBankDate(row.occurred) ||
+          ((row.posted || row.status==='posted') && !validBankDate(row.posted))) throw new Error('Estado o fechas inválidas');
+        if(!/^[A-Z]{3}$/.test(row.currency) || row.prior_id===row.transaction_id) throw new Error('Moneda o referencia inválida');
+        result.cents=finCents(row.amount)*(convention==='credits-positive'?1:-1);
+        result.ref=JSON.stringify([row.provider,row.external_id,row.transaction_id,row.version]);
+        if(seen.has(result.ref)) {
+          result.error='ID y versión repetidos en el archivo';
+          seen.get(result.ref).error=result.error;
+        } else seen.set(result.ref,result);
+      } catch(e) { result.error=e.message; }
+      return result;
+    });
   }
-
+  function importer() {
+    if(!isFinance()) return;
+    const body=h('div',{class:'mb'}),out=h('div');
+    modal('Vista previa local · Sin escritura',body,{wide:true});
+    const file=h('input',{type:'file',accept:'.csv,text/csv'});
+    const sign=h('select',null,h('option',{value:''},'Convención del archivo'),
+      h('option',{value:'credits-positive'},'Abonos positivos'),h('option',{value:'debits-positive'},'Débitos positivos'));
+    let revision=0;
+    async function read() {
+      const current=++revision, f=file.files[0]; fill(out);
+      if(!f || !sign.value) return;
+      try {
+        const csv=await f.text();
+        if(revision!==current || !out.isConnected) return;
+        const rows=bankPreview(csv,sign.value);
+        const pending=rows.filter(r=>!r.error && r.row.status==='pending').length;
+        const errors=rows.filter(r=>r.error).length;
+        fill(out,h('p',null,rows.length+' filas · '+pending+' pendientes · '+errors+' excepciones · Sin conciliar'),
+          h('p',{class:'mut'},'Se muestra cada versión por separado. Las entradas son positivas y las salidas negativas.'),
+          h('div',{class:'prev'},h('table',null,h('tbody',null,rows.map(r=>h('tr',null,
+            h('td',null,'#'+r.line), h('td',null,r.row.occurred),h('td',null,r.row.description),
+            h('td',null,r.error||r.row.status),h('td',null,r.error?'—':(r.cents/100).toFixed(2)+' '+r.row.currency)))))));
+      } catch(e) { if(current===revision) fill(out,h('p',{role:'alert'},e.message)); }
+    }
+    sign.addEventListener('change',read);file.addEventListener('change',read);
+    fill(body,h('p',null,'Solo CSV normalizado de prueba. No cargar datos personales. Usar fechas AAAA-MM-DD, importe con signo y punto decimal, estado pending, posted o removed e ID estable de cuenta.'),
+      h('code',{style:'overflow-wrap:anywhere'},bankHeaders.join(',')),file,sign,out);
+  }
   /* ============================ CRM ============================ */
   const STAGES = ['new', 'contacted', 'visit', 'quoted', 'won', 'lost'];
   const SOURCES = ['instagram', 'tiktok', 'yelp', 'google', 'referral', 'web', 'other'];

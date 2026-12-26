@@ -223,14 +223,16 @@ async function iniciarControl(sb,yo,root){
     const amount=field(row,'Importe ya pagado','number',due);amount.step='.01';amount.max=due;amount.min='.01';
     const date=field(row,'Fecha del pago','date',today);date.max=today;
     const method=field(row,'Método','select');[['Elegir',''],['Efectivo','cash'],['Zelle','zelle'],['Cheque','check'],['Transferencia','transfer']].forEach(a=>opt(method,...a));
+    const existing=field(row,'ID de gasto existente · si ya se registró el desembolso');
+    existing.pattern='[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}';
     const proof=field(row,'Comprobante opcional · visible para oficina y administración','file');proof.accept='image/*,application/pdf';proof.disabled=!attachments;
     hint(row,'Al registrar, el sistema puede generar una constancia en la cola administrativa. Revisa antes de confirmar.');
     const msg=el('p');
     const btn=action(row,'Registrar pago ya realizado',async()=>{
      if(btn.disabled||busy)return;
      const v=Number(amount.value),dt=date.value,mt=method.value,file=proof.files[0];
-     if(!mt||!dt||!date.validity.valid||dt<s.work_date||!amount.validity.valid||v<=0){msg.textContent='Verifica importe, fecha y método.';return}
-     if(!confirm(name(s.worker_id)+' · '+money(v)+' · '+dt+' · '+mt+'\n¿Pago efectuado y aún sin registrar? No se enviará dinero.'))return;
+     if(!existing.validity.valid||!mt||!dt||!date.validity.valid||dt<s.work_date||!amount.validity.valid||v<=0){msg.textContent='Verifica importe, fecha y método.';return}
+     if(!confirm(name(s.worker_id)+' · '+money(v)+' · '+dt+' · '+mt+'\n'+(existing.value?'Vincular al gasto '+existing.value:'Crear gasto nuevo por pago ya efectuado, aún sin registrar')+'? No se enviará dinero.'))return;
      btn.disabled=true;busy=true;worker.disabled=reload.disabled=true;let sent=false,locked=false;
      try{
       const now=(await disb()).filter(x=>x.labor_shift_id===s.id);
@@ -240,7 +242,7 @@ async function iniciarControl(sb,yo,root){
       await save('control-pagos/'+id+'.json',json({shift:s.id,amount:v,date:dt,method:mt,estado:'Solicitud de registro, verificar desembolso'}));locked=true;
       if(file)await save('soportes/'+id,file);
       sent=true;
-      const receipt=check(await sb.rpc('record_labor_payment',{p_shift:s.id,p_amount:v,p_paid_on:dt,p_method:mt}));
+      const receipt=check(await sb.rpc('record_labor_payment',{p_shift:s.id,p_amount:v,p_paid_on:dt,p_method:mt,p_existing_expense:existing.value||null}));
       msg.textContent='Registrado · '+receipt;btn.textContent='Registrado. Actualiza cifras.';
      }catch(e){msg.textContent=sent||locked?'Revisar registro y soporte antes de reintentar. '+e.message:'No registrado. '+e.message;btn.disabled=sent||locked}
      finally{busy=false;worker.disabled=reload.disabled=false}
