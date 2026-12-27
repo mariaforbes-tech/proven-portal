@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js; connect-src https://wzqnomzzgazukjmzxxfh.supabase.co; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Proven | Acceso de Tori</title>
+<style>body{margin:6vh auto;padding:0 24px;max-width:620px;font:17px/1.5 system-ui;color:#182838;background:#faf8f4}small{letter-spacing:2px}h1{line-height:1.1}button{font:inherit;padding:10px 18px;background:#173c37;color:white;border:none;border-radius:6px;cursor:pointer}code{overflow-wrap:anywhere}#status{padding:1em;border-left:4px solid #af8031;background:white}button:disabled{opacity:.4}#stop{background:#803126}</style>
+<small>PROVEN SOLUTIONS · FINANZAS</small>
+<h1>Conectar Tori con Claude</h1>
+<p>Solo lectura de presupuesto, obras, documentos financieros, cobros, costos, nómina agregada, materiales, obligaciones y cobertura bancaria de Proven. Sin cuentas personales, cambios ni pagos. La clave individual caduca en 30 días. Quien tenga la clave podrá hacer estas consultas.</p>
+<p id="status" role="status">Verificando tu sesión de dirección…</p>
+<a href="/?completo=1#finance">Abrir el portal de Finanzas</a>
+<section id="setup" hidden><h2>Claude · Conector personalizado</h2>
+<p>Configura el conector en tu cuenta de Claude. Limita su uso a Tori y solicita confirmación en cada consulta si usas esa cuenta para otros proyectos.</p>
+<p>URL<br><code>https://wzqnomzzgazukjmzxxfh.supabase.co/functions/v1/proven-tori-mcp</code></p>
+<p>Autenticación mediante encabezado privado <code>X-Proven-Key</code>. No pegues la clave en el chat ni en la URL. Si Claude no ofrece encabezados privados, detente.</p>
+<button id="start" hidden>Autorizar lectura por 30 días</button>
+<button id="copy" hidden>Copiar clave privada</button>
+<button id="stop" hidden>Revocar mi conexión</button>
+<p id="feedback" role="status"></p></section>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script><script src="config.js"></script><script src="tori-access.js"></script></html>
